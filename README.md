@@ -1,0 +1,65 @@
+# PR-Sentinel
+
+**代码库影响面分析与 PR 风险审查多智能体系统** — 基于 `LangGraph` 状态机、`MCP` 工具协议、`Tree-sitter` AST 静态分析与 `Docker` 隔离沙箱构建。
+
+详细设计见 [PRD.md](./PRD.md)。
+
+## 当前进度
+
+- [x] **M1：项目脚手架与基础设施**（现代 `src/` Python 工程结构、`pydantic-settings` 配置管理、Docker Compose 编排 PG+pgvector / Redis / Langfuse、基础设施健康检查）
+- [ ] **M2：多源 Diff 接入与结构化解析**
+
+## 目录结构
+
+```text
+pr-sentinel/
+├── docker-compose.yml          # PostgreSQL+pgvector / Redis / Langfuse 基础设施编排
+├── pyproject.toml              # 项目元数据、依赖与 ruff/mypy/pytest 配置
+├── .env.example                # 环境变量模板
+├── infra/
+│   └── postgres/init.sql       # 自动启用 pgvector 并初始化 langfuse 独立库
+├── scripts/
+│   └── healthcheck.py          # 基础设施连通性自检入口
+├── src/pr_sentinel/
+│   ├── config/                 # pydantic-settings 强类型配置管理
+│   ├── core/                   # 日志等公共核心能力
+│   ├── infra/                  # 健康检查、Redis 缓存与锁、Langfuse 观测
+│   ├── ingestion/              # (M2) GitHub PR / 本地 Git Diff 接入与解析
+│   ├── mcp_servers/            # (M3-M5) git-archaeology / ast-impact / docker-sandbox
+│   ├── agent/                  # (M6-M9) MCP Client、LangGraph 状态机与节点
+│   ├── harness/                # (M8, M10) 护栏中间件、大结果卸载、上下文压缩
+│   ├── memory/                 # (M11) pgvector 仓库长期记忆
+│   ├── llm/                    # (M11) 模型分级路由
+│   └── api/                    # (M12) FastAPI REST & SSE 网关
+└── tests/                      # 单元测试与集成测试
+```
+
+## 快速开始（M1 验收）
+
+### 1. 初始化环境与依赖
+
+```bash
+cp .env.example .env
+uv sync --dev
+```
+
+### 2. 启动基础设施（PostgreSQL + pgvector / Redis / Langfuse）
+
+```bash
+docker compose up -d
+docker compose ps
+```
+
+> 若国内拉取镜像较慢，可在 `.env` 中通过 `POSTGRES_IMAGE` / `REDIS_IMAGE` / `LANGFUSE_IMAGE` 指定镜像源。
+
+### 3. 运行健康检查与单元测试
+
+```bash
+# 验证 PostgreSQL (+ pgvector)、Redis、Langfuse 全部连通
+uv run python scripts/healthcheck.py
+
+# 运行单元测试与代码质量检查
+uv run pytest -m "not integration"
+uv run ruff check .
+uv run mypy src
+```

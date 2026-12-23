@@ -1,0 +1,95 @@
+name: pr-sentinel
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-pgvector/pgvector:pg16}
+    container_name: pr-sentinel-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pr_sentinel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pr_sentinel_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-pr_sentinel}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pr_sentinel_pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-pr_sentinel} -d ${POSTGRES_DB:-pr_sentinel}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - pr-sentinel-net
+
+  redis:
+    image: ${REDIS_IMAGE:-redis:7}
+    container_name: pr-sentinel-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - pr_sentinel_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks:
+      - pr-sentinel-net
+
+  langfuse:
+    image: ${LANGFUSE_IMAGE:-langfuse/langfuse:2}
+    container_name: pr-sentinel-langfuse
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-pr_sentinel}:${POSTGRES_PASSWORD:-pr_sentinel_dev_password}@postgres:5432/${LANGFUSE_DB:-langfuse}
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-pr_sentinel_local_nextauth_secret_change_me_32bytes}
+      SALT: ${LANGFUSE_SALT:-pr_sentinel_local_salt_change_me_32bytes}
+      NEXTAUTH_URL: http://127.0.0.1:${LANGFUSE_PORT:-3000}
+      HOSTNAME: 0.0.0.0
+      TELEMETRY_ENABLED: "false"
+      LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "false"
+      LANGFUSE_INIT_ORG_ID: pr-sentinel-org
+      LANGFUSE_INIT_ORG_NAME: PR-Sentinel
+      LANGFUSE_INIT_PROJECT_ID: pr-sentinel-project
+      LANGFUSE_INIT_PROJECT_NAME: PR-Sentinel
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-pk-lf-pr-sentinel-local}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-sk-lf-pr-sentinel-local}
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:-admin@pr-sentinel.local}
+      LANGFUSE_INIT_USER_NAME: PR-Sentinel Admin
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD:-pr-sentinel-admin-123}
+    ports:
+      - "127.0.0.1:${LANGFUSE_PORT:-3000}:3000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/public/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+    networks:
+      - pr-sentinel-net
+
+volumes:
+  pr_sentinel_pgdata:
+  pr_sentinel_redisdata:
+
+networks:
+  pr-sentinel-net:
+    driver: bridge
