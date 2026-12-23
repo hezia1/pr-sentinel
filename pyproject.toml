@@ -27,6 +27,7 @@ dev = [
 
 [project.scripts]
 pr-sentinel-health = "pr_sentinel.infra.health:main"
+pr-sentinel-ingest = "pr_sentinel.ingestion.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pr_sentinel"]
