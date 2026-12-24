@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.27.0,<1.0.0",
+    "mcp>=1.6.0,<2.0.0",
     "psycopg[binary]>=3.2.0,<4.0.0",
     "pydantic>=2.9.0,<3.0.0",
     "pydantic-settings>=2.6.0,<3.0.0",
@@ -28,6 +29,7 @@ dev = [
 [project.scripts]
 pr-sentinel-health = "pr_sentinel.infra.health:main"
 pr-sentinel-ingest = "pr_sentinel.ingestion.cli:main"
+pr-sentinel-git-mcp = "pr_sentinel.mcp_servers.git_archaeology.server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pr_sentinel"]

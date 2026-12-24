@@ -8,7 +8,8 @@
 
 - [x] **M1：项目脚手架与基础设施**（现代 `src/` Python 工程结构、`pydantic-settings` 配置管理、Docker Compose 编排 PG+pgvector / Redis / Langfuse、基础设施健康检查）
 - [x] **M2：多源 Diff 接入与结构化解析**（GitHub REST API PR 拉取与工作区浅克隆、本地 Git 分支 Diff 与文件快照、Unified Diff 精确行号解析与锁文件/二进制/生成物降噪过滤）
-- [ ] **M3：MCP 协议入门与 `git-archaeology-mcp`**
+- [x] **M3：MCP 协议入门与 `git-archaeology-mcp`**（FastMCP `stdio` Server、文件热点与历史 Revert 统计、关联 Bug Commit 检索、按 Commit 聚合的行级 Blame 上下文）
+- [ ] **M4：`ast-impact-mcp`（Tree-sitter 调用链）**
 
 ## 目录结构
 
@@ -62,6 +63,9 @@ uv run python scripts/healthcheck.py
 # M2：接入本地 Git Diff 或公开 GitHub PR
 uv run python scripts/ingest_diff.py --local-repo . --base HEAD~1 --head HEAD
 uv run python scripts/ingest_diff.py --github-url https://github.com/psf/requests/pull/6700
+
+# M3：通过真实 MCP stdio 协议独立调通 git-archaeology-mcp 全部 3 个工具
+uv run python scripts/verify_git_mcp.py --repo . --file pyproject.toml --line-start 1 --line-end 15
 
 # 运行单元测试与代码质量检查
 uv run pytest -m "not integration"
