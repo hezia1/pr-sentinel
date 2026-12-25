@@ -16,6 +16,8 @@ dependencies = [
     "pydantic-settings>=2.6.0,<3.0.0",
     "redis>=5.2.0,<6.0.0",
     "rich>=13.9.0,<15.0.0",
+    "tree-sitter>=0.23.0,<1.0.0",
+    "tree-sitter-python>=0.23.0,<1.0.0",
 ]
 
 [dependency-groups]
@@ -30,6 +32,7 @@ dev = [
 pr-sentinel-health = "pr_sentinel.infra.health:main"
 pr-sentinel-ingest = "pr_sentinel.ingestion.cli:main"
 pr-sentinel-git-mcp = "pr_sentinel.mcp_servers.git_archaeology.server:main"
+pr-sentinel-ast-mcp = "pr_sentinel.mcp_servers.ast_impact.server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pr_sentinel"]
