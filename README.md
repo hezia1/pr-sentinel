@@ -10,7 +10,8 @@
 - [x] **M2：多源 Diff 接入与结构化解析**（GitHub REST API PR 拉取与工作区浅克隆、本地 Git 分支 Diff 与文件快照、Unified Diff 精确行号解析与锁文件/二进制/生成物降噪过滤）
 - [x] **M3：MCP 协议入门与 `git-archaeology-mcp`**（FastMCP `stdio` Server、文件热点与历史 Revert 统计、关联 Bug Commit 检索、按 Commit 聚合的行级 Blame 上下文）
 - [x] **M4：`ast-impact-mcp`（Tree-sitter 调用链）**（插件化 AST 接口 + Python Tree-sitter 解析、变更符号定位、1~N 跳跨文件反向调用图、受影响 `pytest` 单测精准映射）
-- [ ] **M5：`docker-sandbox-mcp`（安全隔离沙箱）**
+- [x] **M5：`docker-sandbox-mcp`（安全隔离沙箱）**（无网/只读/CPU+内存+PIDs 限额/非 root 隔离容器、硬超时强杀与自动清理、Pytest 结构化报错精简与 Ruff/Mypy 静态分析、并发信号量与优雅降级）
+- [ ] **M6：统一 `MCPClientManager` 桥接层**
 
 ## 目录结构
 
@@ -70,6 +71,10 @@ uv run python scripts/verify_git_mcp.py --repo . --file pyproject.toml --line-st
 
 # M4：通过真实 MCP stdio 协议调通 ast-impact-mcp（变更符号 -> 2 跳跨文件调用链 -> 关联单测）
 uv run python scripts/verify_ast_mcp.py --repo . --file src/pr_sentinel/ingestion/diff_parser.py --start-line 449 --end-line 459 --symbol parse_unified_diff --max-depth 2
+
+# M5：构建隔离沙箱镜像并通过真实 MCP stdio 验收单测、死循环强杀与静态检查
+docker build -t pr-sentinel-sandbox:py312 -f infra/sandbox/Dockerfile infra/sandbox
+uv run python scripts/verify_sandbox_mcp.py
 
 # 运行单元测试与代码质量检查
 uv run pytest -m "not integration"

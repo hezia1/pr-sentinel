@@ -60,9 +60,11 @@ class Settings(BaseSettings):
     github_token: SecretStr = Field(default=SecretStr(""))
 
     # --- Docker Sandbox & Agent Harness Guardrails ---
-    sandbox_timeout_sec: int = Field(default=60, ge=5, le=600)
+    sandbox_image: str = "pr-sentinel-sandbox:py312"
+    sandbox_timeout_sec: int = Field(default=60, ge=1, le=600)
     sandbox_memory_limit: str = "1g"
     sandbox_cpu_limit: float = Field(default=1.0, gt=0.0, le=16.0)
+    sandbox_pids_limit: int = Field(default=128, ge=16, le=2048)
     sandbox_max_concurrency: int = Field(default=3, ge=1, le=32)
     harness_max_iterations: int = Field(default=6, ge=1, le=30)
     harness_max_tokens: int = Field(default=120_000, ge=1_000)
