@@ -12,7 +12,8 @@
 - [x] **M4：`ast-impact-mcp`（Tree-sitter 调用链）**（插件化 AST 接口 + Python Tree-sitter 解析、变更符号定位、1~N 跳跨文件反向调用图、受影响 `pytest` 单测精准映射）
 - [x] **M5：`docker-sandbox-mcp`（安全隔离沙箱）**（无网/只读/CPU+内存+PIDs 限额/非 root 隔离容器、硬超时强杀与自动清理、Pytest 结构化报错精简与 Ruff/Mypy 静态分析、并发信号量与优雅降级）
 - [x] **M6：统一 `MCPClientManager` 桥接层**（3 个 MCP Server 统一生命周期管理、8 个工具动态发现并转 OpenAI Function Calling Schema、按 Server 过滤工具集、调用超时封装与单 Server 故障优雅降级）
-- [ ] **M7：LangGraph 核心状态机 MVP（主链路）**
+- [x] **M7：LangGraph 核心状态机 MVP（主链路）**（强类型 `ReviewState` 含并行 Reducer、`Triage_Planner` → 并行 `Impact_Analyzer` / `Git_Archaeologist` → `Evidence_Aggregator` → `Sandbox_Verifier` → `Report_Generator`、带 AST/Git/Pytest/静态分析全证据链的结构化 JSON 审查报告）
+- [ ] **M8：反思循环与 `harness/` 护栏中间件**
 
 ## 目录结构
 
@@ -80,6 +81,10 @@ uv run python scripts/verify_sandbox_mcp.py
 # M6：通过 MCPClientManager 统一连接全部 3 个 MCP Server（支持模拟沙箱故障降级）
 uv run python scripts/verify_mcp_manager.py
 uv run python scripts/verify_mcp_manager.py --simulate-sandbox-down
+
+# M7：端到端运行 LangGraph 状态机 MVP，输出带完整证据链的审查报告（支持 --json / --offline / --no-sandbox）
+uv run python scripts/run_review.py --local-repo . --base HEAD~1 --head HEAD --offline
+uv run python scripts/run_review.py --local-repo . --base HEAD~1 --head HEAD --offline --json
 
 # 运行单元测试与代码质量检查
 uv run pytest -m "not integration"

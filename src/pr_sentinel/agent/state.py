@@ -1,0 +1,196 @@
+"""Strongly-typed LangGraph ReviewState and structured PR review report models."""
+
+from __future__ import annotations
+
+import operator
+from typing import Annotated, Any, Literal, TypedDict
+
+from pydantic import BaseModel, Field
+
+from pr_sentinel.ingestion.models import PRDiffBundle
+
+RiskLevel = Literal["low", "medium", "high", "critical"]
+RiskCategory = Literal[
+    "breaking_change",
+    "regression_risk",
+    "security",
+    "test_failure",
+    "static_analysis",
+    "missing_tests",
+    "hotspot_churn",
+    "other",
+]
+EvidenceType = Literal[
+    "ast_call_chain",
+    "git_history",
+    "git_blame",
+    "pytest_sandbox",
+    "static_analysis",
+    "diff_hunk",
+]
+LLMMode = Literal["llm", "heuristic_fallback"]
+
+
+class RiskHypothesis(BaseModel):
+    """Initial risk hypothesis generated during triage to guide evidence gathering."""
+
+    title: str
+    category: RiskCategory = "other"
+    file_path: str
+    rationale: str
+    keywords: list[str] = Field(default_factory=list)
+
+
+class InvestigationPlan(BaseModel):
+    """Structured triage plan specifying which files, symbols, and hypotheses to investigate."""
+
+    summary: str
+    priority_files: list[str] = Field(default_factory=list)
+    search_keywords: list[str] = Field(default_factory=list)
+    hypotheses: list[RiskHypothesis] = Field(default_factory=list)
+    run_sandbox: bool = True
+
+
+class ImpactGraphData(BaseModel):
+    """Merged cross-file call graph across all changed symbols in the PR."""
+
+    nodes: list[dict[str, Any]] = Field(default_factory=list)
+    edges: list[dict[str, Any]] = Field(default_factory=list)
+    affected_files: list[str] = Field(default_factory=list)
+    caller_count: int = 0
+    truncated: bool = False
+
+
+class GitEvidenceBundle(BaseModel):
+    """Aggregated Git archaeology evidence across changed files."""
+
+    churn_reports: list[dict[str, Any]] = Field(default_factory=list)
+    bug_commits: list[dict[str, Any]] = Field(default_factory=list)
+    blame_contexts: list[dict[str, Any]] = Field(default_factory=list)
+    high_risk_files: list[str] = Field(default_factory=list)
+    missing_history_files: list[str] = Field(default_factory=list)
+
+
+class SandboxVerificationBundle(BaseModel):
+    """Aggregated sandbox execution results from pytest and ruff/mypy static analysis."""
+
+    sandbox_status: str = "skipped"
+    pytest_targets: list[str] = Field(default_factory=list)
+    static_target_files: list[str] = Field(default_factory=list)
+    pytest_result: dict[str, Any] | None = None
+    static_analysis_result: dict[str, Any] | None = None
+    degraded_reason: str | None = None
+
+
+class EvidenceReference(BaseModel):
+    """Verifiable evidence citation backing a risk finding."""
+
+    evidence_type: EvidenceType
+    source: str
+    summary: str
+    line: int | None = None
+    commit_sha: str | None = None
+
+
+class RiskFinding(BaseModel):
+    """Single structured PR risk finding with file/line location, evidence, and minimal fix."""
+
+    id: str
+    title: str
+    risk_level: RiskLevel
+    category: RiskCategory
+    file_path: str
+    line_start: int | None = None
+    line_end: int | None = None
+    description: str
+    evidence: list[EvidenceReference] = Field(default_factory=list)
+    suggested_fix: str = ""
+
+
+class NodeExecutionEvent(BaseModel):
+    """Execution trace record emitted by each LangGraph node."""
+
+    node: str
+    status: Literal["ok", "degraded", "skipped", "error"] = "ok"
+    duration_ms: float = Field(default=0.0, ge=0.0)
+    summary: str = ""
+    tool_calls: list[str] = Field(default_factory=list)
+
+
+class ToolCallAuditEntry(BaseModel):
+    """Audit record for a single MCP tool invocation inside a LangGraph node."""
+
+    node: str
+    tool_name: str
+    server_name: str
+    status: str
+    duration_ms: float = 0.0
+    is_degraded: bool = False
+    error_message: str | None = None
+
+
+class ReviewReport(BaseModel):
+    """Final structured PR risk review report produced by `Report_Generator`."""
+
+    repo_full_name: str
+    pr_title: str
+    pr_number: int | None = None
+    base_ref: str
+    head_ref: str
+    base_sha: str
+    head_sha: str
+    overall_risk: RiskLevel
+    executive_summary: str
+    sandbox_status: str
+    llm_mode: LLMMode
+    findings: list[RiskFinding] = Field(default_factory=list)
+    impact_summary: dict[str, Any] = Field(default_factory=dict)
+    git_archaeology_summary: dict[str, Any] = Field(default_factory=dict)
+    sandbox_summary: dict[str, Any] = Field(default_factory=dict)
+    degraded_components: list[str] = Field(default_factory=list)
+    execution_trace: list[NodeExecutionEvent] = Field(default_factory=list)
+
+
+class ReviewState(TypedDict, total=False):
+    """Global LangGraph state shared across the PR-Sentinel review pipeline.
+
+    Parallel branches (`Impact_Analyzer` and `Git_Archaeologist`) write to disjoint
+    domain fields and append concurrently to reducer-annotated audit lists.
+    """
+
+    # --- Input & configuration ---
+    diff_bundle: PRDiffBundle
+    repo_path: str
+    enable_sandbox: bool
+    sandbox_timeout_sec: int
+    max_call_depth: int
+
+    # --- Triage planning ---
+    investigation_plan: InvestigationPlan
+    llm_mode: LLMMode
+
+    # --- Parallel branch 1: AST Impact ---
+    changed_symbols: list[dict[str, Any]]
+    impact_graph: ImpactGraphData
+    related_tests: dict[str, Any]
+
+    # --- Parallel branch 2: Git Archaeology ---
+    git_evidence: GitEvidenceBundle
+
+    # --- Fan-in aggregation ---
+    selected_pytest_targets: list[str]
+    selected_static_files: list[str]
+
+    # --- Sandbox verification ---
+    sandbox_results: SandboxVerificationBundle
+
+    # --- Final report & control fields (extended in M8/M9) ---
+    iteration_count: int
+    risk_findings: list[RiskFinding]
+    final_report: ReviewReport
+
+    # --- Concurrent fan-out/fan-in append-only reducers ---
+    execution_trace: Annotated[list[NodeExecutionEvent], operator.add]
+    tool_call_log: Annotated[list[ToolCallAuditEntry], operator.add]
+    degraded_components: Annotated[list[str], operator.add]
+    errors: Annotated[list[str], operator.add]

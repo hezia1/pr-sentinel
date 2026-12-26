@@ -1,5 +1,6 @@
 """LangGraph multi-agent state machine, nodes, and unified MCP client bridge (M6-M9)."""
 
+from pr_sentinel.agent.graph import build_review_graph, run_pr_review
 from pr_sentinel.agent.mcp_client import (
     DiscoveredMCPTool,
     MCPClientManager,
@@ -10,14 +11,48 @@ from pr_sentinel.agent.mcp_client import (
     ToolCallStatus,
     default_mcp_server_configs,
 )
+from pr_sentinel.agent.state import (
+    EvidenceReference,
+    EvidenceType,
+    GitEvidenceBundle,
+    ImpactGraphData,
+    InvestigationPlan,
+    LLMMode,
+    NodeExecutionEvent,
+    ReviewReport,
+    ReviewState,
+    RiskCategory,
+    RiskFinding,
+    RiskHypothesis,
+    RiskLevel,
+    SandboxVerificationBundle,
+    ToolCallAuditEntry,
+)
 
 __all__ = [
     "DiscoveredMCPTool",
+    "EvidenceReference",
+    "EvidenceType",
+    "GitEvidenceBundle",
+    "ImpactGraphData",
+    "InvestigationPlan",
+    "LLMMode",
     "MCPClientManager",
     "MCPServerConfig",
     "MCPServerStatus",
     "MCPToolCallResult",
+    "NodeExecutionEvent",
+    "ReviewReport",
+    "ReviewState",
+    "RiskCategory",
+    "RiskFinding",
+    "RiskHypothesis",
+    "RiskLevel",
+    "SandboxVerificationBundle",
     "ServerState",
+    "ToolCallAuditEntry",
     "ToolCallStatus",
+    "build_review_graph",
     "default_mcp_server_configs",
+    "run_pr_review",
 ]
