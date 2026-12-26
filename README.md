@@ -11,7 +11,8 @@
 - [x] **M3：MCP 协议入门与 `git-archaeology-mcp`**（FastMCP `stdio` Server、文件热点与历史 Revert 统计、关联 Bug Commit 检索、按 Commit 聚合的行级 Blame 上下文）
 - [x] **M4：`ast-impact-mcp`（Tree-sitter 调用链）**（插件化 AST 接口 + Python Tree-sitter 解析、变更符号定位、1~N 跳跨文件反向调用图、受影响 `pytest` 单测精准映射）
 - [x] **M5：`docker-sandbox-mcp`（安全隔离沙箱）**（无网/只读/CPU+内存+PIDs 限额/非 root 隔离容器、硬超时强杀与自动清理、Pytest 结构化报错精简与 Ruff/Mypy 静态分析、并发信号量与优雅降级）
-- [ ] **M6：统一 `MCPClientManager` 桥接层**
+- [x] **M6：统一 `MCPClientManager` 桥接层**（3 个 MCP Server 统一生命周期管理、8 个工具动态发现并转 OpenAI Function Calling Schema、按 Server 过滤工具集、调用超时封装与单 Server 故障优雅降级）
+- [ ] **M7：LangGraph 核心状态机 MVP（主链路）**
 
 ## 目录结构
 
@@ -75,6 +76,10 @@ uv run python scripts/verify_ast_mcp.py --repo . --file src/pr_sentinel/ingestio
 # M5：构建隔离沙箱镜像并通过真实 MCP stdio 验收单测、死循环强杀与静态检查
 docker build -t pr-sentinel-sandbox:py312 -f infra/sandbox/Dockerfile infra/sandbox
 uv run python scripts/verify_sandbox_mcp.py
+
+# M6：通过 MCPClientManager 统一连接全部 3 个 MCP Server（支持模拟沙箱故障降级）
+uv run python scripts/verify_mcp_manager.py
+uv run python scripts/verify_mcp_manager.py --simulate-sandbox-down
 
 # 运行单元测试与代码质量检查
 uv run pytest -m "not integration"
