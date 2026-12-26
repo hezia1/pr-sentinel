@@ -6,10 +6,13 @@ import json
 import time
 from typing import Any
 
-from pr_sentinel.agent.nodes._helpers import extract_json_object, wrap_untrusted_code
+from pydantic import BaseModel
+
+from pr_sentinel.agent.nodes._helpers import wrap_untrusted_code
 from pr_sentinel.agent.state import (
     EvidenceReference,
     GitEvidenceBundle,
+    GuardrailEvent,
     ImpactGraphData,
     LLMMode,
     NodeExecutionEvent,
@@ -19,7 +22,13 @@ from pr_sentinel.agent.state import (
     RiskLevel,
     SandboxVerificationBundle,
 )
+from pr_sentinel.harness.guardrails import AgentHarness
 from pr_sentinel.llm.client import LLMClient, LLMClientError
+
+
+class _ReportRefinement(BaseModel):
+    overall_risk: RiskLevel
+    executive_summary: str
 
 _RISK_ORDER: dict[RiskLevel, int] = {
     "low": 0,
@@ -321,6 +330,7 @@ async def report_generator_node(
     state: ReviewState,
     *,
     llm: LLMClient | None = None,
+    harness: AgentHarness | None = None,
 ) -> dict[str, Any]:
     """Final LangGraph node: produce a validated, evidence-backed `ReviewReport`."""
     start = time.perf_counter()
@@ -331,12 +341,22 @@ async def report_generator_node(
     sandbox = state.get("sandbox_results") or SandboxVerificationBundle()
     prior_trace = list(state.get("execution_trace") or [])
     prior_degraded = list(dict.fromkeys(state.get("degraded_components") or []))
+    prior_guardrail_events = list(state.get("guardrail_events") or [])
+    iterations_completed = int(state.get("iteration_count", 1))
+    active_harness = harness or AgentHarness()
 
-    findings = _build_evidence_grounded_findings(state)
+    # Reuse skeptic-verified findings if present; otherwise build fresh grounded findings
+    prior_findings = state.get("risk_findings")
+    findings = (
+        list(prior_findings)
+        if prior_findings is not None
+        else _build_evidence_grounded_findings(state)
+    )
     overall_risk = _highest_risk(findings)
     executive_summary = _build_heuristic_executive_summary(state, overall_risk, findings)
     llm_mode: LLMMode = state.get("llm_mode", "heuristic_fallback")
     errors: list[str] = []
+    local_guardrail_events: list[GuardrailEvent] = []
 
     if llm is not None and llm.is_configured:
         try:
@@ -347,16 +367,17 @@ async def report_generator_node(
                 "sandbox_status": sandbox.sandbox_status,
                 "degraded_components": prior_degraded,
             }
-            response = await llm.complete(
-                [
+            refinement, retry_events = await active_harness.complete_structured(
+                llm=llm,
+                messages=[
                     {
                         "role": "system",
                         "content": (
                             "You are PR-Sentinel Report Generator. Refine the executive summary "
                             "and actionable fix guidance strictly grounded in the provided "
                             "verified evidence. Never invent files, line numbers, or test errors. "
-                            "Return JSON: {\"overall_risk\": \"low|medium|high|critical\", "
-                            "\"executive_summary\": str}."
+                            'Return JSON: {"overall_risk": "low|medium|high|critical", '
+                            '"executive_summary": str}.'
                         ),
                     },
                     {
@@ -367,19 +388,15 @@ async def report_generator_node(
                         ),
                     },
                 ],
-                json_mode=True,
+                schema_model=_ReportRefinement,
+                node_name="report_generator",
             )
-            parsed = extract_json_object(response.content)
-            if parsed is not None:
-                raw_summary = parsed.get("executive_summary")
-                if isinstance(raw_summary, str) and raw_summary.strip():
-                    executive_summary = raw_summary.strip()
-                raw_risk = parsed.get("overall_risk")
-                if (
-                    raw_risk in _RISK_ORDER
-                    and _RISK_ORDER[raw_risk] >= _RISK_ORDER[overall_risk]
-                ):
-                    overall_risk = raw_risk
+            local_guardrail_events.extend(retry_events)
+            if refinement is not None:
+                if refinement.executive_summary.strip():
+                    executive_summary = refinement.executive_summary.strip()
+                if _RISK_ORDER[refinement.overall_risk] >= _RISK_ORDER[overall_risk]:
+                    overall_risk = refinement.overall_risk
                 llm_mode = "llm"
         except Exception as exc:
             err_kind = "LLMClientError" if isinstance(exc, LLMClientError) else type(exc).__name__
@@ -392,10 +409,14 @@ async def report_generator_node(
         duration_ms=duration_ms,
         summary=(
             f"Generated ReviewReport: overall_risk={overall_risk}, "
-            f"findings={len(findings)}, sandbox={sandbox.sandbox_status}."
+            f"findings={len(findings)}, iterations={iterations_completed}, "
+            f"sandbox={sandbox.sandbox_status}."
         ),
         tool_calls=[],
     )
+
+    budget_summary = active_harness.budget.check().model_dump()
+    all_guardrail_events = [*prior_guardrail_events, *local_guardrail_events]
 
     report = ReviewReport(
         repo_full_name=meta.repo_full_name,
@@ -433,12 +454,16 @@ async def report_generator_node(
             "static_analysis_result": sandbox.static_analysis_result,
         },
         degraded_components=prior_degraded,
+        iterations_completed=iterations_completed,
+        budget_summary=budget_summary,
+        guardrail_events=all_guardrail_events,
         execution_trace=[*prior_trace, final_event],
     )
 
     return {
         "risk_findings": findings,
         "final_report": report,
+        "guardrail_events": local_guardrail_events,
         "execution_trace": [final_event],
         "errors": errors,
     }

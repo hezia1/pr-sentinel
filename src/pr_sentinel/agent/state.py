@@ -29,6 +29,35 @@ EvidenceType = Literal[
     "diff_hunk",
 ]
 LLMMode = Literal["llm", "heuristic_fallback"]
+SkepticDecision = Literal["proceed_to_report", "request_more_evidence"]
+GuardrailEventType = Literal[
+    "schema_retry",
+    "tool_self_correction",
+    "doom_loop_steering",
+    "budget_converge",
+    "budget_exceeded",
+    "reflection_retry",
+    "hallucination_filtered",
+]
+
+
+class GuardrailEvent(BaseModel):
+    """Audit event emitted by AgentHarness or Skeptic_Reviewer guardrails."""
+
+    event_type: GuardrailEventType
+    node: str
+    detail: str
+    action_taken: str
+
+
+class SkepticVerdict(BaseModel):
+    """Structured decision produced by `Skeptic_Reviewer` after cross-examining evidence."""
+
+    decision: SkepticDecision = "proceed_to_report"
+    rationale: str = ""
+    follow_up_focus: str = ""
+    target_symbols: list[str] = Field(default_factory=list)
+    deeper_call_depth: int | None = Field(default=None, ge=1, le=5)
 
 
 class RiskHypothesis(BaseModel):
@@ -148,6 +177,9 @@ class ReviewReport(BaseModel):
     git_archaeology_summary: dict[str, Any] = Field(default_factory=dict)
     sandbox_summary: dict[str, Any] = Field(default_factory=dict)
     degraded_components: list[str] = Field(default_factory=list)
+    iterations_completed: int = 1
+    budget_summary: dict[str, Any] = Field(default_factory=dict)
+    guardrail_events: list[GuardrailEvent] = Field(default_factory=list)
     execution_trace: list[NodeExecutionEvent] = Field(default_factory=list)
 
 
@@ -186,11 +218,17 @@ class ReviewState(TypedDict, total=False):
 
     # --- Final report & control fields (extended in M8/M9) ---
     iteration_count: int
+    max_iterations: int
+    reflection_instructions: str
+    reflection_target_symbols: list[str]
+    skeptic_decision: SkepticDecision
+    force_converged: bool
     risk_findings: list[RiskFinding]
     final_report: ReviewReport
 
     # --- Concurrent fan-out/fan-in append-only reducers ---
     execution_trace: Annotated[list[NodeExecutionEvent], operator.add]
     tool_call_log: Annotated[list[ToolCallAuditEntry], operator.add]
+    guardrail_events: Annotated[list[GuardrailEvent], operator.add]
     degraded_components: Annotated[list[str], operator.add]
     errors: Annotated[list[str], operator.add]

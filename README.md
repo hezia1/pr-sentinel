@@ -13,7 +13,8 @@
 - [x] **M5：`docker-sandbox-mcp`（安全隔离沙箱）**（无网/只读/CPU+内存+PIDs 限额/非 root 隔离容器、硬超时强杀与自动清理、Pytest 结构化报错精简与 Ruff/Mypy 静态分析、并发信号量与优雅降级）
 - [x] **M6：统一 `MCPClientManager` 桥接层**（3 个 MCP Server 统一生命周期管理、8 个工具动态发现并转 OpenAI Function Calling Schema、按 Server 过滤工具集、调用超时封装与单 Server 故障优雅降级）
 - [x] **M7：LangGraph 核心状态机 MVP（主链路）**（强类型 `ReviewState` 含并行 Reducer、`Triage_Planner` → 并行 `Impact_Analyzer` / `Git_Archaeologist` → `Evidence_Aggregator` → `Sandbox_Verifier` → `Report_Generator`、带 AST/Git/Pytest/静态分析全证据链的结构化 JSON 审查报告）
-- [ ] **M8：反思循环与 `harness/` 护栏中间件**
+- [x] **M8：反思循环与 `harness/` 护栏中间件**（`Skeptic_Reviewer` 证据交叉核验与无证据幻觉过滤、条件反思打回 `Impact_Analyzer` 深度追查、`AgentHarness` Pydantic 校验自动重试 + 工具报错自修正 + Doom Loop 指纹检测与 Steering Prompt + 85% 硬预算强制收敛）
+- [ ] **M9：状态持久化与 HITL 人工审批流**
 
 ## 目录结构
 
@@ -85,6 +86,9 @@ uv run python scripts/verify_mcp_manager.py --simulate-sandbox-down
 # M7：端到端运行 LangGraph 状态机 MVP，输出带完整证据链的审查报告（支持 --json / --offline / --no-sandbox）
 uv run python scripts/run_review.py --local-repo . --base HEAD~1 --head HEAD --offline
 uv run python scripts/run_review.py --local-repo . --base HEAD~1 --head HEAD --offline --json
+
+# M8：运行 AgentHarness 故障注入自检（Schema 自修正 / 工具报错重试 / Doom Loop 纠偏 / 硬预算收敛）
+uv run python scripts/verify_harness.py
 
 # 运行单元测试与代码质量检查
 uv run pytest -m "not integration"

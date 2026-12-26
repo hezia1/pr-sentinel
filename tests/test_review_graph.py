@@ -178,6 +178,16 @@ class _FakeLLMClient:
                 )
             return LLMResponse(content="done")
 
+        if "Skeptic Reviewer" in system_msg:
+            return LLMResponse(
+                content=json.dumps(
+                    {
+                        "decision": "proceed_to_report",
+                        "rationale": "All key AST and Git evidence verified.",
+                    }
+                )
+            )
+
         # Report generator tries to downgrade to "low" — safety guard must preserve baseline risk!
         return LLMResponse(
             content=json.dumps(
@@ -217,7 +227,12 @@ async def test_langgraph_pipeline_runs_parallel_branches_and_llm_tool_loop(
     node_order = [step.node for step in report.execution_trace]
     assert node_order[0] == "triage_planner"
     assert set(node_order[1:3]) == {"impact_analyzer", "git_archaeologist"}
-    assert node_order[3:] == ["evidence_aggregator", "sandbox_verifier", "report_generator"]
+    assert node_order[3:] == [
+        "evidence_aggregator",
+        "sandbox_verifier",
+        "skeptic_reviewer",
+        "report_generator",
+    ]
 
     # Verify both AST call chain and Git revert evidence are present in findings
     evidence_types = {ev.evidence_type for f in report.findings for ev in f.evidence}

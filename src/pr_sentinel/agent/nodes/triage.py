@@ -7,8 +7,9 @@ import time
 from pathlib import PurePosixPath
 from typing import Any
 
-from pr_sentinel.agent.nodes._helpers import extract_json_object, wrap_untrusted_code
+from pr_sentinel.agent.nodes._helpers import wrap_untrusted_code
 from pr_sentinel.agent.state import (
+    GuardrailEvent,
     InvestigationPlan,
     LLMMode,
     NodeExecutionEvent,
@@ -16,6 +17,7 @@ from pr_sentinel.agent.state import (
     RiskCategory,
     RiskHypothesis,
 )
+from pr_sentinel.harness.guardrails import AgentHarness
 from pr_sentinel.ingestion.models import FileDiff, PRDiffBundle
 from pr_sentinel.llm.client import LLMClient, LLMClientError
 
@@ -170,6 +172,7 @@ async def triage_planner_node(
     state: ReviewState,
     *,
     llm: LLMClient | None = None,
+    harness: AgentHarness | None = None,
 ) -> dict[str, Any]:
     """LangGraph node 1: inspect PR diff and produce a structured `InvestigationPlan`."""
     start = time.perf_counter()
@@ -180,11 +183,15 @@ async def triage_planner_node(
     plan = baseline_plan
     llm_mode: LLMMode = "heuristic_fallback"
     errors: list[str] = []
+    guardrail_events: list[GuardrailEvent] = []
+    active_harness = harness or AgentHarness()
+    active_harness.budget.record_iteration(1)
 
     if llm is not None and llm.is_configured:
         try:
-            response = await llm.complete(
-                [
+            candidate, local_events = await active_harness.complete_structured(
+                llm=llm,
+                messages=[
                     {
                         "role": "system",
                         "content": (
@@ -194,11 +201,11 @@ async def triage_planner_node(
                     },
                     {"role": "user", "content": _format_triage_prompt(bundle)},
                 ],
-                json_mode=True,
+                schema_model=InvestigationPlan,
+                node_name="triage_planner",
             )
-            parsed_json = extract_json_object(response.content)
-            if parsed_json is not None:
-                candidate = InvestigationPlan.model_validate(parsed_json)
+            guardrail_events.extend(local_events)
+            if candidate is not None:
                 # Ensure priority_files stays grounded in actual PR files
                 valid_paths = {f.path for f in bundle.files}
                 grounded_files = [p for p in candidate.priority_files if p in valid_paths]
@@ -228,6 +235,7 @@ async def triage_planner_node(
         "investigation_plan": plan,
         "llm_mode": llm_mode,
         "iteration_count": 1,
+        "guardrail_events": guardrail_events,
         "execution_trace": [event],
         "errors": errors,
     }
