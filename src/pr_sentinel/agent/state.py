@@ -46,6 +46,10 @@ GuardrailEventType = Literal[
     "hallucination_filtered",
     "hitl_interrupt",
     "hitl_resumed",
+    "artifact_offloaded",
+    "artifact_read",
+    "context_compressed",
+    "prompt_injection_detected",
 ]
 
 

@@ -15,7 +15,8 @@
 - [x] **M7：LangGraph 核心状态机 MVP（主链路）**（强类型 `ReviewState` 含并行 Reducer、`Triage_Planner` → 并行 `Impact_Analyzer` / `Git_Archaeologist` → `Evidence_Aggregator` → `Sandbox_Verifier` → `Report_Generator`、带 AST/Git/Pytest/静态分析全证据链的结构化 JSON 审查报告）
 - [x] **M8：反思循环与 `harness/` 护栏中间件**（`Skeptic_Reviewer` 证据交叉核验与无证据幻觉过滤、条件反思打回 `Impact_Analyzer` 深度追查、`AgentHarness` Pydantic 校验自动重试 + 工具报错自修正 + Doom Loop 指纹检测与 Steering Prompt + 85% 硬预算强制收敛）
 - [x] **M9：状态持久化与 HITL 人工审批流**（`langgraph-checkpoint-postgres` 状态持久化 + 严格 msgpack 类型白名单、`HITL_Gate` 原生 `interrupt()` 挂起、跨进程 `Command(resume=...)` 审批/驳回/补充调查恢复、以及 Time-Travel 历史检查点回溯）
-- [ ] **M10：Tool Output Offloading 与上下文压缩**
+- [x] **M10：Tool Output Offloading 与上下文压缩**（超 1500 Token 工具大结果自动落盘卸载为 `artifact_id` 指针、本地 `read_artifact` 按行精准翻页回查、保工具配对的滑动窗口压缩、以及 `<untrusted_code_diff>` 标签逃逸净化与 Prompt 注入检测）
+- [ ] **M11：长期记忆（pgvector）与模型分级路由**
 
 ## 目录结构
 
@@ -95,6 +96,9 @@ uv run python scripts/verify_harness.py
 uv run python scripts/hitl_review.py start --local-repo . --base HEAD~1 --head HEAD --thread-id demo-m9 --offline --no-sandbox
 uv run python scripts/hitl_review.py history --thread-id demo-m9
 uv run python scripts/hitl_review.py resume --thread-id demo-m9 --action approve --comment "Verified" --offline
+
+# M10：大日志落盘卸载 + read_artifact 回查 + 滑动窗口压缩 + 防 Prompt 注入自检
+uv run python scripts/verify_context_engineering.py
 
 # 运行单元测试与代码质量检查
 uv run pytest -m "not integration"

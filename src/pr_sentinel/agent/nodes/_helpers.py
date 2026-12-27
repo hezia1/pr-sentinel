@@ -3,46 +3,26 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 
 from pr_sentinel.agent.mcp_client import MCPClientManager, MCPToolCallResult
 from pr_sentinel.agent.state import ToolCallAuditEntry
+from pr_sentinel.harness.context_compressor import extract_json_object
+from pr_sentinel.harness.context_compressor import wrap_untrusted_code as _wrap_untrusted_code
 from pr_sentinel.llm.client import LLMClient
-
-_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
 
 
 def wrap_untrusted_code(label: str, content: str, *, max_chars: int = 8_000) -> str:
-    """Wrap untrusted PR metadata/diff text in explicit XML boundary tags (PRD 5.1)."""
-    trimmed = content if len(content) <= max_chars else f"{content[:max_chars]}\n...[truncated]"
-    return f"<untrusted_code_diff source=\"{label}\">\n{trimmed}\n</untrusted_code_diff>"
+    """Wrap untrusted PR metadata/diff text in sanitized `<untrusted_code_diff>` tags (PRD 5.1)."""
+    return _wrap_untrusted_code(label, content, max_chars=max_chars)
 
 
-def extract_json_object(raw_text: str) -> dict[str, Any] | None:
-    """Extract the first valid JSON object from an LLM response (handles markdown code fences)."""
-    cleaned = raw_text.strip()
-    if not cleaned:
-        return None
-
-    fence_match = _JSON_FENCE_RE.search(cleaned)
-    candidate = fence_match.group(1).strip() if fence_match else cleaned
-
-    try:
-        parsed = json.loads(candidate)
-        return parsed if isinstance(parsed, dict) else None
-    except json.JSONDecodeError:
-        pass
-
-    start = candidate.find("{")
-    end = candidate.rfind("}")
-    if start != -1 and end > start:
-        try:
-            parsed = json.loads(candidate[start : end + 1])
-            return parsed if isinstance(parsed, dict) else None
-        except json.JSONDecodeError:
-            return None
-    return None
+__all__ = [
+    "extract_json_object",
+    "invoke_mcp_tool",
+    "run_bounded_tool_loop",
+    "wrap_untrusted_code",
+]
 
 
 async def invoke_mcp_tool(

@@ -17,6 +17,7 @@ from pr_sentinel.agent.state import (
     RiskCategory,
     RiskHypothesis,
 )
+from pr_sentinel.harness.context_compressor import detect_prompt_injection_patterns
 from pr_sentinel.harness.guardrails import AgentHarness
 from pr_sentinel.ingestion.models import FileDiff, PRDiffBundle
 from pr_sentinel.llm.client import LLMClient, LLMClientError
@@ -186,6 +187,43 @@ async def triage_planner_node(
     guardrail_events: list[GuardrailEvent] = []
     active_harness = harness or AgentHarness()
     active_harness.budget.record_iteration(1)
+
+    # Scan PR title, description, and added diff lines for prompt-injection attempts (PRD 5.1)
+    untrusted_chunks = [bundle.metadata.title, bundle.metadata.description]
+    for file_diff in bundle.files[:15]:
+        for hunk in file_diff.hunks[:6]:
+            for diff_line in hunk.lines[:40]:
+                if diff_line.line_type == "addition":
+                    untrusted_chunks.append(diff_line.content)
+    injection_scan = detect_prompt_injection_patterns("\n".join(untrusted_chunks))
+    if injection_scan.detected:
+        ev = active_harness.record_event(
+            event_type="prompt_injection_detected",
+            node="triage_planner",
+            detail=(
+                "Detected suspicious prompt-injection pattern(s) in PR metadata/diff: "
+                + ", ".join(injection_scan.matched_patterns)
+            ),
+            action_taken="isolated_in_untrusted_fence_and_flagged_security_hypothesis",
+        )
+        guardrail_events.append(ev)
+        plan = plan.model_copy(
+            update={
+                "hypotheses": [
+                    RiskHypothesis(
+                        title="Suspicious prompt-injection pattern detected in PR text/comments",
+                        category="security",
+                        file_path=bundle.files[0].path if bundle.files else "PR_METADATA",
+                        rationale=(
+                            "Matched prompt-injection signatures: "
+                            + ", ".join(injection_scan.matched_patterns)
+                        ),
+                        keywords=["prompt_injection"],
+                    ),
+                    *plan.hypotheses,
+                ][:8]
+            }
+        )
 
     if llm is not None and llm.is_configured:
         try:

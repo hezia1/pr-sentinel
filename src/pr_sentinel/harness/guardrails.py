@@ -12,9 +12,10 @@ from typing import Any, Literal, TypeVar
 from pydantic import BaseModel, Field, ValidationError
 
 from pr_sentinel.agent.mcp_client import MCPClientManager, MCPToolCallResult
-from pr_sentinel.agent.nodes._helpers import extract_json_object, invoke_mcp_tool
 from pr_sentinel.agent.state import GuardrailEvent, GuardrailEventType, ToolCallAuditEntry
 from pr_sentinel.config import Settings, get_settings
+from pr_sentinel.harness.artifact_offloader import ArtifactError, ArtifactOffloader
+from pr_sentinel.harness.context_compressor import ContextWindowCompressor, extract_json_object
 from pr_sentinel.llm.client import LLMClient, LLMUsage
 
 TModel = TypeVar("TModel", bound=BaseModel)
@@ -245,8 +246,12 @@ class AgentHarness:
         *,
         budget_config: BudgetConfig | None = None,
         clock: Callable[[], float] | None = None,
+        offloader: ArtifactOffloader | None = None,
+        compressor: ContextWindowCompressor | None = None,
     ) -> None:
         self.budget = HardBudgetGuardrail(config=budget_config, clock=clock)
+        self.offloader = offloader or ArtifactOffloader()
+        self.compressor = compressor or ContextWindowCompressor()
         self.events: list[GuardrailEvent] = []
 
     def record_event(
@@ -346,6 +351,9 @@ class AgentHarness:
         if not tools:
             return [], local_events
 
+        # Expose lightweight local `read_artifact` tool alongside MCP tools (PRD 4.5)
+        all_tools = [*tools, self.offloader.get_read_artifact_openai_schema()]
+
         detector = DoomLoopDetector(repeat_threshold=self.budget.config.doom_loop_repeat_threshold)
         per_tool_retries: dict[str, int] = {}
         max_retries = self.budget.config.max_tool_retries
@@ -368,7 +376,21 @@ class AgentHarness:
                 local_events.append(ev)
                 break
 
-            response = await llm.complete(messages, tools=tools)
+            comp = self.compressor.compress(messages)
+            if comp.compressed:
+                messages = comp.messages
+                ev = self.record_event(
+                    event_type="context_compressed",
+                    node=node_name,
+                    detail=(
+                        f"Evicted {comp.evicted_count} older message(s): "
+                        f"{comp.original_tokens} -> {comp.compressed_tokens} est. tokens"
+                    ),
+                    action_taken="applied_sliding_window_compression",
+                )
+                local_events.append(ev)
+
+            response = await llm.complete(messages, tools=all_tools)
             self.budget.record_llm_usage(response.usage)
             if not response.tool_calls:
                 break
@@ -425,13 +447,55 @@ class AgentHarness:
                         force_break = True
                     continue
 
-                call_result = await invoke_mcp_tool(
-                    mcp_manager,
-                    node_name=node_name,
-                    tool_name=tc.name,
-                    arguments=tc.arguments,
-                    audit_log=audit_log,
-                    called_names=called_names,
+                if tc.name == "read_artifact":
+                    called_names.append("read_artifact")
+                    try:
+                        read_res = self.offloader.read_artifact(
+                            artifact_id=str(tc.arguments.get("artifact_id", "")),
+                            start_line=int(tc.arguments.get("start_line", 1)),
+                            end_line=(
+                                int(tc.arguments["end_line"])
+                                if tc.arguments.get("end_line") is not None
+                                else None
+                            ),
+                        )
+                        ev = self.record_event(
+                            event_type="artifact_read",
+                            node=node_name,
+                            detail=(
+                                f"Read {read_res.artifact_id} "
+                                f"L{read_res.start_line}-{read_res.end_line}/{read_res.total_lines}"
+                            ),
+                            action_taken="returned_artifact_slice",
+                        )
+                        local_events.append(ev)
+                        local_payload = read_res.model_dump_json()
+                    except (ArtifactError, ValueError, TypeError) as exc:
+                        local_payload = json.dumps(
+                            {"status": "tool_error", "error": str(exc)},
+                            ensure_ascii=False,
+                        )
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc.id,
+                            "content": local_payload,
+                        }
+                    )
+                    continue
+
+                call_result = await mcp_manager.call_tool(tc.name, tc.arguments)
+                called_names.append(tc.name)
+                audit_log.append(
+                    ToolCallAuditEntry(
+                        node=node_name,
+                        tool_name=tc.name,
+                        server_name=call_result.server_name,
+                        status=call_result.status,
+                        duration_ms=call_result.duration_ms,
+                        is_degraded=call_result.is_degraded,
+                        error_message=call_result.error_message,
+                    )
                 )
                 collected.append(call_result)
 
@@ -475,7 +539,27 @@ class AgentHarness:
                         ensure_ascii=False,
                     )
                 elif call_result.content is not None:
-                    tool_payload = json.dumps(call_result.content, ensure_ascii=False)[:2500]
+                    raw_serialized = (
+                        call_result.content
+                        if isinstance(call_result.content, str)
+                        else json.dumps(call_result.content, ensure_ascii=False)
+                    )
+                    tool_payload, offloaded_ref = self.offloader.maybe_offload(
+                        tc.name,
+                        raw_serialized,
+                    )
+                    if offloaded_ref is not None:
+                        ev = self.record_event(
+                            event_type="artifact_offloaded",
+                            node=node_name,
+                            detail=(
+                                f"Offloaded '{tc.name}' ({offloaded_ref.estimated_tokens} est. "
+                                f"tokens, {offloaded_ref.total_lines} lines) -> "
+                                f"{offloaded_ref.artifact_id}"
+                            ),
+                            action_taken="replaced_with_summary_and_artifact_id",
+                        )
+                        local_events.append(ev)
                 else:
                     tool_payload = call_result.error_message or call_result.status
 
