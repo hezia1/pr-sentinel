@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import inspect
 import uuid
+from collections.abc import Awaitable, Callable
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -35,6 +37,7 @@ from pr_sentinel.agent.state import (
     CheckpointSnapshotSummary,
     HITLInterruptPayload,
     HumanDecision,
+    NodeExecutionEvent,
     ReviewReport,
     ReviewRunResult,
     ReviewState,
@@ -44,6 +47,8 @@ from pr_sentinel.ingestion.models import PRDiffBundle
 from pr_sentinel.llm.client import LLMClient, OpenAICompatibleLLMClient
 from pr_sentinel.llm.model_router import ModelRouter
 from pr_sentinel.memory.repo_memory import RepoMemoryStore
+
+GraphEventCallback = Callable[[dict[str, Any]], Awaitable[None] | None]
 
 
 def build_review_graph(
@@ -221,6 +226,117 @@ def _build_run_result(
     )
 
 
+def _summarize_node_update(node_name: str, update: dict[str, Any]) -> dict[str, Any]:
+    """Build a compact JSON-serializable SSE event payload from a LangGraph node update."""
+    trace_items = update.get("execution_trace") or []
+    latest_trace: NodeExecutionEvent | None = None
+    if isinstance(trace_items, list) and trace_items:
+        last = trace_items[-1]
+        if isinstance(last, NodeExecutionEvent):
+            latest_trace = last
+
+    guardrails = update.get("guardrail_events") or []
+    tool_logs = update.get("tool_call_log") or []
+    payload: dict[str, Any] = {
+        "node": node_name,
+        "status": latest_trace.status if latest_trace is not None else "ok",
+        "duration_ms": latest_trace.duration_ms if latest_trace is not None else 0.0,
+        "summary": latest_trace.summary if latest_trace is not None else f"{node_name} completed.",
+        "tool_calls": latest_trace.tool_calls if latest_trace is not None else [],
+        "tool_calls_count": len(tool_logs) if isinstance(tool_logs, list) else 0,
+        "guardrail_events_count": len(guardrails) if isinstance(guardrails, list) else 0,
+    }
+    if "iteration_count" in update:
+        payload["iteration_count"] = update["iteration_count"]
+    if "impact_graph" in update and hasattr(update["impact_graph"], "model_dump"):
+        graph_data = update["impact_graph"]
+        payload["impact_nodes_count"] = len(getattr(graph_data, "nodes", []))
+        payload["impact_edges_count"] = len(getattr(graph_data, "edges", []))
+    if "final_report" in update and isinstance(update["final_report"], ReviewReport):
+        payload["overall_risk"] = update["final_report"].overall_risk
+        payload["findings_count"] = len(update["final_report"].findings)
+    return payload
+
+
+async def _emit_graph_event(
+    callback: GraphEventCallback | None,
+    event_payload: dict[str, Any],
+) -> None:
+    if callback is None:
+        return
+    res = callback(event_payload)
+    if inspect.isawaitable(res):
+        await res
+
+
+async def _run_compiled_graph(
+    compiled: CompiledStateGraph[Any, Any, Any, Any],
+    graph_input: Any,
+    config: RunnableConfig,
+    *,
+    thread_id: str,
+    on_event: GraphEventCallback | None = None,
+) -> ReviewRunResult:
+    """Execute a compiled LangGraph via `ainvoke` or live `astream` updates."""
+    if on_event is None:
+        raw_output = await compiled.ainvoke(graph_input, config=config)
+        checkpoint_id = await _latest_checkpoint_id(
+            compiled,
+            {"configurable": {"thread_id": thread_id}},
+        )
+        return _build_run_result(
+            thread_id=thread_id,
+            raw_output=raw_output,
+            checkpoint_id=checkpoint_id,
+        )
+
+    captured_interrupt: HITLInterruptPayload | None = None
+    async for chunk in compiled.astream(graph_input, config=config, stream_mode="updates"):
+        if not isinstance(chunk, dict):
+            continue
+        for node_name, update in chunk.items():
+            if node_name == "__interrupt__":
+                interrupt_payload = _extract_interrupt_payload({"__interrupt__": update})
+                if interrupt_payload is not None:
+                    captured_interrupt = interrupt_payload
+                    await _emit_graph_event(
+                        on_event,
+                        {
+                            "event": "hitl_required",
+                            "node": "hitl_gate",
+                            "data": interrupt_payload.model_dump(),
+                        },
+                    )
+                continue
+            if isinstance(update, dict):
+                await _emit_graph_event(
+                    on_event,
+                    {
+                        "event": "node_completed",
+                        "node": str(node_name),
+                        "data": _summarize_node_update(str(node_name), update),
+                    },
+                )
+
+    thread_cfg: RunnableConfig = {"configurable": {"thread_id": thread_id}}
+    latest_cid = await _latest_checkpoint_id(compiled, thread_cfg)
+    if captured_interrupt is not None:
+        return ReviewRunResult(
+            thread_id=thread_id,
+            status="interrupted",
+            interrupt_payload=captured_interrupt,
+            checkpoint_id=latest_cid,
+        )
+
+    snapshot = await compiled.aget_state(thread_cfg)
+    values = snapshot.values if isinstance(snapshot.values, dict) else {}
+    return _build_run_result(
+        thread_id=thread_id,
+        raw_output=values,
+        checkpoint_id=latest_cid,
+    )
+
+
 async def start_pr_review(
     diff_bundle: PRDiffBundle,
     *,
@@ -242,6 +358,7 @@ async def start_pr_review(
     sandbox_timeout_sec: int = 60,
     max_call_depth: int = 2,
     max_iterations: int | None = None,
+    on_event: GraphEventCallback | None = None,
 ) -> ReviewRunResult:
     """Start a persisted LangGraph review that pauses at `HITL_Gate` on High/Critical risk."""
     resolved_repo = (
@@ -322,12 +439,12 @@ async def start_pr_review(
             harness=active_harness,
             checkpointer=active_saver,
         )
-        raw_output = await compiled.ainvoke(initial_state, config=config)
-        checkpoint_id = await _latest_checkpoint_id(compiled, config)
-        return _build_run_result(
+        return await _run_compiled_graph(
+            compiled,
+            initial_state,
+            config,
             thread_id=active_thread_id,
-            raw_output=raw_output,
-            checkpoint_id=checkpoint_id,
+            on_event=on_event,
         )
 
     if checkpointer is not None:
@@ -359,6 +476,7 @@ async def resume_pr_review(
     checkpointer_backend: CheckpointerBackend = "postgres",
     postgres_dsn: str | None = None,
     use_llm: bool = True,
+    on_event: GraphEventCallback | None = None,
 ) -> ReviewRunResult:
     """Resume a suspended HITL review thread from its persisted checkpoint."""
     active_router: ModelRouter | None = model_router if use_llm else None
@@ -391,18 +509,12 @@ async def resume_pr_review(
             raise ValueError(
                 f"No persisted checkpoint found for thread_id='{thread_id}'."
             )
-        raw_output = await compiled.ainvoke(
-            Command(resume=decision.model_dump()),
-            config=config,
-        )
-        latest_cid = await _latest_checkpoint_id(
+        return await _run_compiled_graph(
             compiled,
-            {"configurable": {"thread_id": thread_id}},
-        )
-        return _build_run_result(
+            Command(resume=decision.model_dump()),
+            config,
             thread_id=thread_id,
-            raw_output=raw_output,
-            checkpoint_id=latest_cid,
+            on_event=on_event,
         )
 
     if checkpointer is not None:

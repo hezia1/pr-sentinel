@@ -1,0 +1,423 @@
+"""Unit and live Redis integration tests for M12 FastAPI Gateway, SSE, and Redis governance."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+import uuid
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from langgraph.checkpoint.memory import MemorySaver
+
+from pr_sentinel.agent.state import ReviewReport
+from pr_sentinel.api.app import create_app
+from pr_sentinel.infra.redis_cache import (
+    InMemoryReviewCache,
+    RedisReviewCache,
+    build_review_cache_key,
+    build_review_lock_key,
+)
+from pr_sentinel.memory.repo_memory import InMemoryRepoMemoryStore
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(repo), *args],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+
+
+def _parse_sse(raw_text: str) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    cur_id = ""
+    cur_event = ""
+    cur_data: list[str] = []
+    for raw_line in raw_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            if cur_event or cur_data:
+                events.append(
+                    {
+                        "id": int(cur_id) if cur_id.isdigit() else 0,
+                        "event": cur_event,
+                        "data": json.loads("\n".join(cur_data)),
+                    }
+                )
+            cur_id, cur_event, cur_data = "", "", []
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("id:"):
+            cur_id = line[3:].strip()
+        elif line.startswith("event:"):
+            cur_event = line[6:].strip()
+        elif line.startswith("data:"):
+            cur_data.append(line[5:].strip())
+    return events
+
+
+@pytest.fixture
+def gateway_demo_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "gw_shop_repo"
+    (repo / "src" / "shop").mkdir(parents=True)
+    (repo / "tests").mkdir(parents=True)
+
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "Alice")
+    _git(repo, "config", "user.email", "alice@example.com")
+
+    (repo / "src" / "shop" / "__init__.py").write_text("", encoding="utf-8")
+    auth = repo / "src" / "shop" / "auth.py"
+    auth.write_text(
+        "def verify_token(token: str) -> bool:\n    return token.startswith('ok_')\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "shop" / "api.py").write_text(
+        "from shop.auth import verify_token\n\n"
+        "def handle_request(token: str) -> bool:\n"
+        "    return verify_token(token)\n\n"
+        "def handle_webhook(token: str) -> bool:\n"
+        "    return verify_token(token)\n\n"
+        "def handle_admin(token: str) -> bool:\n"
+        "    return verify_token(token)\n",
+        encoding="utf-8",
+    )
+    (repo / "tests" / "test_auth.py").write_text(
+        "from shop.auth import verify_token\n\n"
+        "def test_verify_token() -> None:\n"
+        "    assert verify_token('ok_123') is True\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "feat: init auth")
+
+    _git(repo, "checkout", "-b", "feat/token-prefix")
+    auth.write_text(
+        "def verify_token(token: str) -> bool:\n    return token.startswith('v2_')\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "feat: update auth token prefix")
+    return repo
+
+
+def test_cache_key_determinism_and_in_memory_lock_ownership() -> None:
+    k1 = build_review_cache_key("acme/repo", "aaa", "bbb", {"a": 1, "b": 2})
+    k2 = build_review_cache_key("ACME/REPO", "aaa", "bbb", {"b": 2, "a": 1})
+    k3 = build_review_cache_key("acme/repo", "aaa", "ccc", {"a": 1, "b": 2})
+    assert k1 == k2
+    assert k1 != k3
+
+    cache = InMemoryReviewCache()
+    lock_key = build_review_lock_key("acme/repo", "aaa", "bbb", {"a": 1})
+    assert cache.acquire_task_lock(lock_key, "worker-1", ttl_sec=60) is True
+    assert cache.acquire_task_lock(lock_key, "worker-2", ttl_sec=60) is False
+    assert cache.get_lock_owner(lock_key) == "worker-1"
+
+    # Wrong owner must NOT release the lock
+    assert cache.release_task_lock(lock_key, "worker-2") is False
+    assert cache.release_task_lock(lock_key, "worker-1") is True
+    assert cache.acquire_task_lock(lock_key, "worker-2", ttl_sec=60) is True
+
+
+async def test_submit_review_streams_sse_and_hits_idempotent_cache(
+    gateway_demo_repo: Path,
+) -> None:
+    cache = InMemoryReviewCache()
+    app = create_app(
+        cache=cache,
+        memory_store=InMemoryRepoMemoryStore(),
+        checkpointer=MemorySaver(),
+    )
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            health = await client.get("/health")
+            assert health.status_code == 200
+            assert health.json()["status"] == "ok"
+
+            req_body = {
+                "source": "local_git",
+                "repo_path": str(gateway_demo_repo),
+                "base_ref": "main",
+                "head_ref": "feat/token-prefix",
+                "use_llm": False,
+                "enable_sandbox": False,
+                "enable_hitl": False,
+            }
+            resp1 = await client.post("/api/v1/reviews", json=req_body)
+            assert resp1.status_code == 202
+            body1 = resp1.json()
+            review_id = body1["review_id"]
+            assert body1["cache_hit"] is False
+
+            # Consume real-time SSE stream until review_completed
+            stream_resp = await client.get(f"/api/v1/reviews/{review_id}/stream")
+            assert stream_resp.status_code == 200
+            assert "text/event-stream" in stream_resp.headers["content-type"]
+            events = _parse_sse(stream_resp.text)
+            event_names = [e["event"] for e in events]
+            assert "review_queued" in event_names
+            assert "node_completed" in event_names
+            assert "review_completed" in event_names
+
+            # Last-Event-ID replay returns only newer events
+            last_seq = events[-2]["id"]
+            replay_resp = await client.get(
+                f"/api/v1/reviews/{review_id}/stream",
+                headers={"Last-Event-ID": str(last_seq)},
+            )
+            replay_events = _parse_sse(replay_resp.text)
+            assert len(replay_events) == 1
+            assert replay_events[0]["event"] == "review_completed"
+
+            # Direct report & history endpoints
+            report_resp = await client.get(f"/api/v1/reviews/{review_id}/report")
+            assert report_resp.status_code == 200
+            assert report_resp.json()["overall_risk"] in {"high", "critical", "medium", "low"}
+
+            history_resp = await client.get(f"/api/v1/reviews/{review_id}/history")
+            assert history_resp.status_code == 200
+            assert len(history_resp.json()["snapshots"]) >= 1
+
+            # Second identical submission hits Redis/idempotent cache immediately (200 OK)
+            resp2 = await client.post("/api/v1/reviews", json=req_body)
+            assert resp2.status_code == 200
+            body2 = resp2.json()
+            assert body2["cache_hit"] is True
+            assert body2["status"] == "completed"
+            assert body2["report"] is not None
+    finally:
+        await app.state.gateway_service.shutdown()
+
+
+async def test_concurrent_duplicate_submissions_coalesce_via_lock(
+    gateway_demo_repo: Path,
+) -> None:
+    cache = InMemoryReviewCache()
+    app = create_app(
+        cache=cache,
+        memory_store=InMemoryRepoMemoryStore(),
+        checkpointer=MemorySaver(),
+    )
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            req_body = {
+                "source": "local_git",
+                "repo_path": str(gateway_demo_repo),
+                "base_ref": "main",
+                "head_ref": "feat/token-prefix",
+                "use_llm": False,
+                "enable_sandbox": False,
+                "enable_hitl": False,
+            }
+            resp1 = await client.post("/api/v1/reviews", json=req_body)
+            resp2 = await client.post("/api/v1/reviews", json=req_body)
+            assert resp1.status_code == 202
+            assert resp2.status_code == 200
+            assert resp2.json()["review_id"] == resp1.json()["review_id"]
+            assert resp2.json()["deduplicated"] is True
+
+            # Wait for completion via SSE stream so cleanup is clean
+            await client.get(f"/api/v1/reviews/{resp1.json()['review_id']}/stream")
+    finally:
+        await app.state.gateway_service.shutdown()
+
+
+async def test_hitl_interrupt_sse_and_resume_with_false_positive_memory(
+    gateway_demo_repo: Path,
+) -> None:
+    memory_store = InMemoryRepoMemoryStore()
+    app = create_app(
+        cache=InMemoryReviewCache(),
+        memory_store=memory_store,
+        checkpointer=MemorySaver(),
+    )
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # High-risk security file (`auth.py`) triggers HITL_Gate suspension!
+            resp = await client.post(
+                "/api/v1/reviews",
+                json={
+                    "source": "local_git",
+                    "repo_path": str(gateway_demo_repo),
+                    "base_ref": "main",
+                    "head_ref": "feat/token-prefix",
+                    "use_llm": False,
+                    "enable_sandbox": False,
+                    "enable_hitl": True,
+                },
+            )
+            assert resp.status_code == 202
+            review_id = resp.json()["review_id"]
+
+            # Stream stops cleanly at hitl_required
+            sse1 = await client.get(f"/api/v1/reviews/{review_id}/stream")
+            events1 = _parse_sse(sse1.text)
+            assert any(e["event"] == "hitl_required" for e in events1)
+
+            state_resp = await client.get(f"/api/v1/reviews/{review_id}")
+            state_body = state_resp.json()
+            assert state_body["status"] == "interrupted"
+            assert state_body["interrupt_payload"] is not None
+            top_findings = state_body["interrupt_payload"]["top_findings"]
+            assert len(top_findings) >= 1
+            fp_id = top_findings[0]["id"]
+
+            # Report endpoint returns 409 while suspended
+            not_ready = await client.get(f"/api/v1/reviews/{review_id}/report")
+            assert not_ready.status_code == 409
+
+            # Submit HITL approval + dismiss finding as false positive
+            last_seq = events1[-1]["id"]
+            resume_resp = await client.post(
+                f"/api/v1/reviews/{review_id}/decision",
+                json={
+                    "action": "approve",
+                    "reviewer": "sec-lead",
+                    "comment": "Intentional v2 token prefix migration.",
+                    "false_positive_finding_ids": [fp_id],
+                },
+            )
+            assert resume_resp.status_code == 202
+
+            # Stream remaining events after resume using Last-Event-ID
+            sse2 = await client.get(
+                f"/api/v1/reviews/{review_id}/stream",
+                headers={"Last-Event-ID": str(last_seq)},
+            )
+            events2 = _parse_sse(sse2.text)
+            assert any(e["event"] == "hitl_resumed" for e in events2)
+            assert any(e["event"] == "review_completed" for e in events2)
+
+            final_report = await client.get(f"/api/v1/reviews/{review_id}/report")
+            assert final_report.status_code == 200
+            assert final_report.json()["human_decision"]["reviewer"] == "sec-lead"
+
+            # Verify false-positive feedback was written to long-term memory
+            hits = memory_store.recall(
+                state_body["repo_full_name"],
+                "src/shop/auth.py token security",
+                top_k=5,
+                min_similarity=0.1,
+            )
+            assert len(hits) >= 1
+    finally:
+        await app.state.gateway_service.shutdown()
+
+
+async def test_memory_routes_and_gateway_error_responses() -> None:
+    app = create_app(
+        cache=InMemoryReviewCache(),
+        memory_store=InMemoryRepoMemoryStore(),
+        checkpointer=MemorySaver(),
+    )
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Error responses: 404 & 422
+            assert (await client.get("/api/v1/reviews/missing-id")).status_code == 404
+            assert (await client.get("/api/v1/reviews/missing-id/stream")).status_code == 404
+            assert (
+                await client.post("/api/v1/reviews", json={"source": "local_git"})
+            ).status_code == 422
+            assert (
+                await client.post(
+                    "/api/v1/reviews",
+                    json={"source": "local_git", "repo_path": "/nonexistent/repo/path/xyz"},
+                )
+            ).status_code == 422
+
+            # 2. Memory create -> recall -> soft delete
+            created = await client.post(
+                "/api/v1/memories",
+                json={
+                    "repo_full_name": "acme/payments",
+                    "memory_kind": "coding_standard",
+                    "file_pattern": "src/payments/*.py",
+                    "category": "security",
+                    "content": "Always validate webhook HMAC signature with hmac.compare_digest.",
+                    "source_reviewer": "staff-sec",
+                },
+            )
+            assert created.status_code == 201
+            mem_id = created.json()["id"]
+
+            recalled = await client.post(
+                "/api/v1/memories/recall",
+                json={
+                    "repo_full_name": "acme/payments",
+                    "query_text": "src/payments/webhook.py HMAC signature security",
+                    "top_k": 5,
+                },
+            )
+            assert recalled.status_code == 200
+            assert recalled.json()["total"] == 1
+            assert recalled.json()["hits"][0]["entry"]["id"] == mem_id
+
+            deleted = await client.delete(f"/api/v1/memories/{mem_id}")
+            assert deleted.status_code == 200
+            assert deleted.json()["deactivated"] is True
+
+            # Deleting again returns 404
+            deleted_again = await client.delete(f"/api/v1/memories/{mem_id}")
+            assert deleted_again.status_code == 404
+    finally:
+        await app.state.gateway_service.shutdown()
+
+
+@pytest.mark.integration
+def test_live_redis_cache_and_lua_distributed_lock() -> None:
+    """Live Redis test verifying JSON report caching, TTL, SET NX EX, and Lua owner-safe unlock."""
+    cache = RedisReviewCache()
+    assert cache.ping() is True
+
+    nonce = uuid.uuid4().hex[:10]
+    cache_key = build_review_cache_key(f"test/{nonce}", "base1", "head1", {"sandbox": False})
+    lock_key = build_review_lock_key(f"test/{nonce}", "base1", "head1", {"sandbox": False})
+
+    try:
+        # 1. Report round-trip in live Redis
+        sample_report = ReviewReport(
+            repo_full_name=f"test/{nonce}",
+            pr_title="Live Redis test PR",
+            base_ref="main",
+            head_ref="feat/live-redis",
+            base_sha="base1",
+            head_sha="head1",
+            overall_risk="low",
+            sandbox_status="skipped",
+            llm_mode="heuristic_fallback",
+            executive_summary="Verified live Redis serialization.",
+        )
+        cache.set_cached_report(cache_key, sample_report, ttl_sec=60)
+        loaded = cache.get_cached_report(cache_key)
+        assert loaded is not None
+        assert loaded.pr_title == "Live Redis test PR"
+        assert loaded.overall_risk == "low"
+
+        # 2. Atomic SET NX EX + Lua compare-and-delete owner verification
+        assert cache.acquire_task_lock(lock_key, "owner-A", ttl_sec=30) is True
+        assert cache.acquire_task_lock(lock_key, "owner-B", ttl_sec=30) is False
+        assert cache.get_lock_owner(lock_key) == "owner-A"
+        assert cache.release_task_lock(lock_key, "owner-B") is False
+        assert cache.release_task_lock(lock_key, "owner-A") is True
+        assert cache.get_lock_owner(lock_key) is None
+    finally:
+        cache.delete_cached_report(cache_key)
+        cache.release_task_lock(lock_key, "owner-A")
+        cache.close()
+
+
+# Keep asyncio imported for pytest-asyncio compatibility checks if extended
+_ = asyncio

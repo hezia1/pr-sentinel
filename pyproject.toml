@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "docker>=7.1.0,<8.0.0",
+    "fastapi>=0.115.0,<1.0.0",
     "httpx>=0.27.0,<1.0.0",
     "langgraph>=0.3.0,<2.0.0",
     "langgraph-checkpoint-postgres>=2.0.0,<4.0.0",
@@ -21,6 +22,7 @@ dependencies = [
     "rich>=13.9.0,<15.0.0",
     "tree-sitter>=0.23.0,<1.0.0",
     "tree-sitter-python>=0.23.0,<1.0.0",
+    "uvicorn[standard]>=0.32.0,<1.0.0",
 ]
 
 [dependency-groups]
@@ -40,6 +42,7 @@ pr-sentinel-ast-mcp = "pr_sentinel.mcp_servers.ast_impact.server:main"
 pr-sentinel-sandbox-mcp = "pr_sentinel.mcp_servers.docker_sandbox.server:main"
 pr-sentinel-review = "pr_sentinel.agent.cli:main"
 pr-sentinel-hitl = "pr_sentinel.agent.hitl_cli:main"
+pr-sentinel-api = "pr_sentinel.api.app:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pr_sentinel"]

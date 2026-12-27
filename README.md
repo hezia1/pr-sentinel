@@ -17,7 +17,8 @@
 - [x] **M9：状态持久化与 HITL 人工审批流**（`langgraph-checkpoint-postgres` 状态持久化 + 严格 msgpack 类型白名单、`HITL_Gate` 原生 `interrupt()` 挂起、跨进程 `Command(resume=...)` 审批/驳回/补充调查恢复、以及 Time-Travel 历史检查点回溯）
 - [x] **M10：Tool Output Offloading 与上下文压缩**（超 1500 Token 工具大结果自动落盘卸载为 `artifact_id` 指针、本地 `read_artifact` 按行精准翻页回查、保工具配对的滑动窗口压缩、以及 `<untrusted_code_diff>` 标签逃逸净化与 Prompt 注入检测）
 - [x] **M11：长期记忆（pgvector）与模型分级路由**（PostgreSQL `pgvector` `<=>` 余弦相似度召回、人工误报反馈学习与自动抑制闭环、`ModelRouter` 强/弱模型按任务分级路由与 Token 占比统计）
-- [ ] **M12：FastAPI 后端网关、SSE 流式与 Redis 治理**
+- [x] **M12：FastAPI 后端网关、SSE 流式与 Redis 治理**（异步 FastAPI REST + `text/event-stream` 实时 SSE 节点流与 `Last-Event-ID` 断点续传、Redis 幂等缓存与 Lua 原子分布式任务锁防重、HITL 在线审批恢复与长期记忆 REST 接口）
+- [ ] **M13：Langfuse 全链路可观测性集成**
 
 ## 目录结构
 
@@ -103,6 +104,10 @@ uv run python scripts/verify_context_engineering.py
 
 # M11：实时 pgvector 误报学习闭环 + ModelRouter 强/弱模型路由自检
 uv run python scripts/verify_memory_and_routing.py
+
+# M12：FastAPI 后端网关 + 实时 SSE 流式 + 本地 Redis 缓存与锁自检（或启动 HTTP 服务）
+uv run python scripts/verify_api_gateway.py
+uv run pr-sentinel-api --host 127.0.0.1 --port 8000
 
 # 运行单元测试与代码质量检查
 uv run pytest -m "not integration"
