@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import operator
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, TypedDict
 
 from pydantic import BaseModel, Field
@@ -29,7 +30,12 @@ EvidenceType = Literal[
     "diff_hunk",
 ]
 LLMMode = Literal["llm", "heuristic_fallback"]
-SkepticDecision = Literal["proceed_to_report", "request_more_evidence"]
+SkepticDecision = Literal[
+    "proceed_to_report",
+    "request_more_evidence",
+    "require_human_approval",
+]
+HumanAction = Literal["approve", "reject", "investigate_more"]
 GuardrailEventType = Literal[
     "schema_retry",
     "tool_self_correction",
@@ -38,6 +44,8 @@ GuardrailEventType = Literal[
     "budget_exceeded",
     "reflection_retry",
     "hallucination_filtered",
+    "hitl_interrupt",
+    "hitl_resumed",
 ]
 
 
@@ -58,6 +66,48 @@ class SkepticVerdict(BaseModel):
     follow_up_focus: str = ""
     target_symbols: list[str] = Field(default_factory=list)
     deeper_call_depth: int | None = Field(default=None, ge=1, le=5)
+
+
+class HumanDecision(BaseModel):
+    """Structured human approval/rejection/follow-up decision resuming `HITL_Gate`."""
+
+    action: HumanAction
+    reviewer: str = "engineer"
+    comment: str = ""
+    follow_up_instructions: str = ""
+    target_symbols: list[str] = Field(default_factory=list)
+    decided_at: str = Field(default_factory=lambda: datetime.now(tz=UTC).isoformat())
+
+
+def _default_human_actions() -> list[HumanAction]:
+    return ["approve", "reject", "investigate_more"]
+
+
+class HITLInterruptPayload(BaseModel):
+    """Payload surfaced when LangGraph pauses at `HITL_Gate` awaiting human approval."""
+
+    thread_id: str
+    pr_title: str
+    overall_risk: RiskLevel
+    sandbox_status: str
+    findings_count: int = Field(default=0, ge=0)
+    top_findings: list[dict[str, Any]] = Field(default_factory=list)
+    reason: str
+    allowed_actions: list[HumanAction] = Field(default_factory=_default_human_actions)
+
+
+class CheckpointSnapshotSummary(BaseModel):
+    """Compact summary of a single persisted LangGraph checkpoint for time-travel debugging."""
+
+    checkpoint_id: str
+    parent_checkpoint_id: str | None = None
+    step: int = 0
+    next_nodes: list[str] = Field(default_factory=list)
+    created_at: str | None = None
+    iteration_count: int = 1
+    findings_count: int = 0
+    has_interrupt: bool = False
+    last_node: str | None = None
 
 
 class RiskHypothesis(BaseModel):
@@ -177,10 +227,23 @@ class ReviewReport(BaseModel):
     git_archaeology_summary: dict[str, Any] = Field(default_factory=dict)
     sandbox_summary: dict[str, Any] = Field(default_factory=dict)
     degraded_components: list[str] = Field(default_factory=list)
+    thread_id: str | None = None
+    human_decision: HumanDecision | None = None
+    human_decision_history: list[HumanDecision] = Field(default_factory=list)
     iterations_completed: int = 1
     budget_summary: dict[str, Any] = Field(default_factory=dict)
     guardrail_events: list[GuardrailEvent] = Field(default_factory=list)
     execution_trace: list[NodeExecutionEvent] = Field(default_factory=list)
+
+
+class ReviewRunResult(BaseModel):
+    """Outcome of a checkpointed LangGraph review run (`completed` or `interrupted` at HITL)."""
+
+    thread_id: str
+    status: Literal["completed", "interrupted"]
+    report: ReviewReport | None = None
+    interrupt_payload: HITLInterruptPayload | None = None
+    checkpoint_id: str | None = None
 
 
 class ReviewState(TypedDict, total=False):
@@ -191,9 +254,11 @@ class ReviewState(TypedDict, total=False):
     """
 
     # --- Input & configuration ---
+    thread_id: str
     diff_bundle: PRDiffBundle
     repo_path: str
     enable_sandbox: bool
+    enable_hitl: bool
     sandbox_timeout_sec: int
     max_call_depth: int
 
@@ -223,10 +288,13 @@ class ReviewState(TypedDict, total=False):
     reflection_target_symbols: list[str]
     skeptic_decision: SkepticDecision
     force_converged: bool
+    hitl_reason: str
+    human_decision: HumanDecision | None
     risk_findings: list[RiskFinding]
     final_report: ReviewReport
 
     # --- Concurrent fan-out/fan-in append-only reducers ---
+    human_decision_history: Annotated[list[HumanDecision], operator.add]
     execution_trace: Annotated[list[NodeExecutionEvent], operator.add]
     tool_call_log: Annotated[list[ToolCallAuditEntry], operator.add]
     guardrail_events: Annotated[list[GuardrailEvent], operator.add]

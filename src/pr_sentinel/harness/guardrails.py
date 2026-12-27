@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from pr_sentinel.agent.mcp_client import MCPClientManager, MCPToolCallResult
 from pr_sentinel.agent.nodes._helpers import extract_json_object, invoke_mcp_tool
-from pr_sentinel.agent.state import GuardrailEvent, ToolCallAuditEntry
+from pr_sentinel.agent.state import GuardrailEvent, GuardrailEventType, ToolCallAuditEntry
 from pr_sentinel.config import Settings, get_settings
 from pr_sentinel.llm.client import LLMClient, LLMUsage
 
@@ -252,15 +252,7 @@ class AgentHarness:
     def record_event(
         self,
         *,
-        event_type: Literal[
-            "schema_retry",
-            "tool_self_correction",
-            "doom_loop_steering",
-            "budget_converge",
-            "budget_exceeded",
-            "reflection_retry",
-            "hallucination_filtered",
-        ],
+        event_type: GuardrailEventType,
         node: str,
         detail: str,
         action_taken: str,

@@ -1,6 +1,20 @@
-"""LangGraph multi-agent state machine, nodes, and unified MCP client bridge (M6-M9)."""
+"""LangGraph multi-agent state machine, checkpointer, HITL, and MCP client bridge (M6-M9)."""
 
-from pr_sentinel.agent.graph import build_review_graph, run_pr_review
+from pr_sentinel.agent.checkpointer import (
+    CHECKPOINT_ALLOWED_TYPES,
+    AsyncCompatPostgresSaver,
+    CheckpointerBackend,
+    build_checkpoint_serializer,
+    inspect_thread_history,
+    open_checkpointer,
+)
+from pr_sentinel.agent.graph import (
+    build_review_graph,
+    get_review_history,
+    resume_pr_review,
+    run_pr_review,
+    start_pr_review,
+)
 from pr_sentinel.agent.mcp_client import (
     DiscoveredMCPTool,
     MCPClientManager,
@@ -12,16 +26,21 @@ from pr_sentinel.agent.mcp_client import (
     default_mcp_server_configs,
 )
 from pr_sentinel.agent.state import (
+    CheckpointSnapshotSummary,
     EvidenceReference,
     EvidenceType,
     GitEvidenceBundle,
     GuardrailEvent,
     GuardrailEventType,
+    HITLInterruptPayload,
+    HumanAction,
+    HumanDecision,
     ImpactGraphData,
     InvestigationPlan,
     LLMMode,
     NodeExecutionEvent,
     ReviewReport,
+    ReviewRunResult,
     ReviewState,
     RiskCategory,
     RiskFinding,
@@ -34,12 +53,19 @@ from pr_sentinel.agent.state import (
 )
 
 __all__ = [
+    "CHECKPOINT_ALLOWED_TYPES",
+    "AsyncCompatPostgresSaver",
+    "CheckpointSnapshotSummary",
+    "CheckpointerBackend",
     "DiscoveredMCPTool",
     "EvidenceReference",
     "EvidenceType",
     "GitEvidenceBundle",
     "GuardrailEvent",
     "GuardrailEventType",
+    "HITLInterruptPayload",
+    "HumanAction",
+    "HumanDecision",
     "ImpactGraphData",
     "InvestigationPlan",
     "LLMMode",
@@ -49,6 +75,7 @@ __all__ = [
     "MCPToolCallResult",
     "NodeExecutionEvent",
     "ReviewReport",
+    "ReviewRunResult",
     "ReviewState",
     "RiskCategory",
     "RiskFinding",
@@ -60,7 +87,13 @@ __all__ = [
     "SkepticVerdict",
     "ToolCallAuditEntry",
     "ToolCallStatus",
+    "build_checkpoint_serializer",
     "build_review_graph",
     "default_mcp_server_configs",
+    "get_review_history",
+    "inspect_thread_history",
+    "open_checkpointer",
+    "resume_pr_review",
     "run_pr_review",
+    "start_pr_review",
 ]

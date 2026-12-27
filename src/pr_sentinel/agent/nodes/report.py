@@ -343,6 +343,9 @@ async def report_generator_node(
     prior_degraded = list(dict.fromkeys(state.get("degraded_components") or []))
     prior_guardrail_events = list(state.get("guardrail_events") or [])
     iterations_completed = int(state.get("iteration_count", 1))
+    thread_id = state.get("thread_id")
+    human_decision = state.get("human_decision")
+    human_decision_history = list(state.get("human_decision_history") or [])
     active_harness = harness or AgentHarness()
 
     # Reuse skeptic-verified findings if present; otherwise build fresh grounded findings
@@ -402,6 +405,15 @@ async def report_generator_node(
             err_kind = "LLMClientError" if isinstance(exc, LLMClientError) else type(exc).__name__
             errors.append(f"report_generator LLM fallback ({err_kind}): {exc}")
 
+    if human_decision is not None:
+        decision_note = (
+            f" Human review ({human_decision.reviewer}): {human_decision.action.upper()}"
+            + (f" — {human_decision.comment}" if human_decision.comment else "")
+            + "."
+        )
+        if decision_note not in executive_summary:
+            executive_summary = f"{executive_summary}{decision_note}"
+
     duration_ms = round((time.perf_counter() - start) * 1000, 2)
     final_event = NodeExecutionEvent(
         node="report_generator",
@@ -454,6 +466,9 @@ async def report_generator_node(
             "static_analysis_result": sandbox.static_analysis_result,
         },
         degraded_components=prior_degraded,
+        thread_id=thread_id,
+        human_decision=human_decision,
+        human_decision_history=human_decision_history,
         iterations_completed=iterations_completed,
         budget_summary=budget_summary,
         guardrail_events=all_guardrail_events,

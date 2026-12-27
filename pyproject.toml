@@ -12,8 +12,9 @@ dependencies = [
     "docker>=7.1.0,<8.0.0",
     "httpx>=0.27.0,<1.0.0",
     "langgraph>=0.3.0,<2.0.0",
+    "langgraph-checkpoint-postgres>=2.0.0,<4.0.0",
     "mcp>=1.6.0,<2.0.0",
-    "psycopg[binary]>=3.2.0,<4.0.0",
+    "psycopg[binary,pool]>=3.2.0,<4.0.0",
     "pydantic>=2.9.0,<3.0.0",
     "pydantic-settings>=2.6.0,<3.0.0",
     "redis>=5.2.0,<6.0.0",
@@ -38,6 +39,7 @@ pr-sentinel-git-mcp = "pr_sentinel.mcp_servers.git_archaeology.server:main"
 pr-sentinel-ast-mcp = "pr_sentinel.mcp_servers.ast_impact.server:main"
 pr-sentinel-sandbox-mcp = "pr_sentinel.mcp_servers.docker_sandbox.server:main"
 pr-sentinel-review = "pr_sentinel.agent.cli:main"
+pr-sentinel-hitl = "pr_sentinel.agent.hitl_cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pr_sentinel"]

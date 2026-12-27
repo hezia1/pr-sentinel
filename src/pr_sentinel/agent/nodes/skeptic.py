@@ -7,7 +7,7 @@ import time
 from typing import Any, Literal
 
 from pr_sentinel.agent.nodes._helpers import wrap_untrusted_code
-from pr_sentinel.agent.nodes.report import _build_evidence_grounded_findings
+from pr_sentinel.agent.nodes.report import _build_evidence_grounded_findings, _highest_risk
 from pr_sentinel.agent.state import (
     GitEvidenceBundle,
     GuardrailEvent,
@@ -80,6 +80,26 @@ def _collect_known_files(state: ReviewState) -> set[str]:
     return known
 
 
+def should_require_hitl(
+    findings: list[RiskFinding],
+    sandbox_status: str,
+    *,
+    enable_hitl: bool,
+) -> tuple[bool, str]:
+    """Return `(True, reason)` when high/critical risk or sandbox failure requires human review."""
+    if not enable_hitl:
+        return False, ""
+    highest = _highest_risk(findings)
+    triggers: list[str] = []
+    if highest in {"high", "critical"}:
+        triggers.append(f"overall_risk={highest}")
+    if sandbox_status in {"failed", "timeout"}:
+        triggers.append(f"sandbox_status={sandbox_status}")
+    if triggers:
+        return True, "Human approval required: " + ", ".join(triggers)
+    return False, ""
+
+
 async def skeptic_reviewer_node(
     state: ReviewState,
     *,
@@ -120,6 +140,9 @@ async def skeptic_reviewer_node(
     target_symbols: list[str] = []
     next_depth = current_depth
     next_iteration = iteration
+    hitl_reason = ""
+    enable_hitl = bool(state.get("enable_hitl", False))
+    already_decided = state.get("human_decision") is not None
 
     # 2. Check hard budget / iteration guardrail before allowing another reflection cycle
     budget_status = active_harness.budget.check()
@@ -221,6 +244,24 @@ async def skeptic_reviewer_node(
             )
             local_events.append(ev)
 
+    # 3. If not reflecting further, check whether High/Critical risk or sandbox failure needs HITL
+    if decision == "proceed_to_report" and not already_decided:
+        needs_hitl, trigger_reason = should_require_hitl(
+            verified_findings,
+            sandbox.sandbox_status,
+            enable_hitl=enable_hitl,
+        )
+        if needs_hitl:
+            decision = "require_human_approval"
+            hitl_reason = trigger_reason
+            ev = active_harness.record_event(
+                event_type="hitl_interrupt",
+                node="skeptic_reviewer",
+                detail=trigger_reason,
+                action_taken="routed_to_hitl_gate",
+            )
+            local_events.append(ev)
+
     duration_ms = round((time.perf_counter() - start) * 1000, 2)
     event = NodeExecutionEvent(
         node="skeptic_reviewer",
@@ -237,6 +278,7 @@ async def skeptic_reviewer_node(
         "risk_findings": verified_findings,
         "skeptic_decision": decision,
         "force_converged": force_converged,
+        "hitl_reason": hitl_reason,
         "iteration_count": next_iteration,
         "max_call_depth": next_depth,
         "reflection_instructions": follow_up_focus,
@@ -249,10 +291,13 @@ async def skeptic_reviewer_node(
 
 def route_after_skeptic(
     state: ReviewState,
-) -> Literal["impact_analyzer", "report_generator"]:
-    """Conditional LangGraph edge routing reflection retries back to `impact_analyzer`."""
+) -> Literal["impact_analyzer", "hitl_gate", "report_generator"]:
+    """Conditional LangGraph edge routing reflection retries, HITL suspension, or final report."""
+    decision = state.get("skeptic_decision")
+    if decision == "require_human_approval":
+        return "hitl_gate"
     if state.get("force_converged"):
         return "report_generator"
-    if state.get("skeptic_decision") == "request_more_evidence":
+    if decision == "request_more_evidence":
         return "impact_analyzer"
     return "report_generator"
