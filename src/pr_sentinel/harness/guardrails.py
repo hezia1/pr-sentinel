@@ -19,17 +19,12 @@ from pr_sentinel.llm.client import LLMClient, LLMUsage
 
 TModel = TypeVar("TModel", bound=BaseModel)
 
-# Conservative default per-1k token pricing fallback (USD) for budget estimation
-DEFAULT_PROMPT_COST_PER_1K_USD = 0.0025
-DEFAULT_COMPLETION_COST_PER_1K_USD = 0.0100
-
 
 class BudgetConfig(BaseModel):
     """Hard budget and loop-control limits enforced by `AgentHarness`."""
 
     max_iterations: int = Field(default=6, ge=1, le=30)
     max_tokens: int = Field(default=120_000, ge=100)
-    max_cost_usd: float = Field(default=2.0, gt=0.0)
     max_wall_time_sec: float = Field(default=180.0, gt=0.0)
     convergence_ratio: float = Field(default=0.85, ge=0.5, le=1.0)
     max_tool_retries: int = Field(default=2, ge=0, le=5)
@@ -52,10 +47,8 @@ class BudgetStatus(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
-    estimated_cost_usd: float = 0.0
     iterations_used: int = 0
     token_ratio: float = 0.0
-    cost_ratio: float = 0.0
     time_ratio: float = 0.0
     iteration_ratio: float = 0.0
     force_converge: bool = False
@@ -64,25 +57,20 @@ class BudgetStatus(BaseModel):
 
 
 class HardBudgetGuardrail:
-    """Monitors token count, estimated USD cost, wall-clock time, and review iterations."""
+    """Monitors token count, wall-clock time, and review iterations."""
 
     def __init__(
         self,
         config: BudgetConfig | None = None,
         *,
         clock: Callable[[], float] | None = None,
-        prompt_cost_per_1k_usd: float = DEFAULT_PROMPT_COST_PER_1K_USD,
-        completion_cost_per_1k_usd: float = DEFAULT_COMPLETION_COST_PER_1K_USD,
     ) -> None:
         self.config = config or BudgetConfig()
         self._clock = clock or time.monotonic
         self._started_at = self._clock()
-        self._prompt_cost = prompt_cost_per_1k_usd
-        self._completion_cost = completion_cost_per_1k_usd
         self.prompt_tokens = 0
         self.completion_tokens = 0
         self.total_tokens = 0
-        self.estimated_cost_usd = 0.0
         self.iterations_used = 0
 
     def record_llm_usage(self, usage: LLMUsage) -> None:
@@ -90,11 +78,6 @@ class HardBudgetGuardrail:
         self.completion_tokens += max(0, usage.completion_tokens)
         added_total = usage.total_tokens or (usage.prompt_tokens + usage.completion_tokens)
         self.total_tokens += max(0, added_total)
-        cost_delta = (
-            (max(0, usage.prompt_tokens) / 1000.0) * self._prompt_cost
-            + (max(0, usage.completion_tokens) / 1000.0) * self._completion_cost
-        )
-        self.estimated_cost_usd = round(self.estimated_cost_usd + cost_delta, 6)
 
     def record_iteration(self, iteration_count: int) -> None:
         self.iterations_used = max(self.iterations_used, iteration_count)
@@ -102,7 +85,6 @@ class HardBudgetGuardrail:
     def check(self) -> BudgetStatus:
         elapsed_sec = max(0.0, self._clock() - self._started_at)
         token_ratio = self.total_tokens / self.config.max_tokens
-        cost_ratio = self.estimated_cost_usd / self.config.max_cost_usd
         time_ratio = elapsed_sec / self.config.max_wall_time_sec
         iteration_ratio = self.iterations_used / self.config.max_iterations
 
@@ -111,11 +93,6 @@ class HardBudgetGuardrail:
         if token_ratio >= threshold:
             reasons.append(
                 f"tokens {self.total_tokens}/{self.config.max_tokens} ({token_ratio:.0%})"
-            )
-        if cost_ratio >= threshold:
-            reasons.append(
-                f"cost ${self.estimated_cost_usd:.4f}/${self.config.max_cost_usd:.2f} "
-                f"({cost_ratio:.0%})"
             )
         if time_ratio >= threshold:
             reasons.append(
@@ -129,7 +106,6 @@ class HardBudgetGuardrail:
 
         hard_exceeded = (
             token_ratio >= 1.0
-            or cost_ratio >= 1.0
             or time_ratio >= 1.0
             or self.iterations_used >= self.config.max_iterations
         )
@@ -140,10 +116,8 @@ class HardBudgetGuardrail:
             prompt_tokens=self.prompt_tokens,
             completion_tokens=self.completion_tokens,
             total_tokens=self.total_tokens,
-            estimated_cost_usd=round(self.estimated_cost_usd, 6),
             iterations_used=self.iterations_used,
             token_ratio=round(token_ratio, 4),
-            cost_ratio=round(cost_ratio, 4),
             time_ratio=round(time_ratio, 4),
             iteration_ratio=round(iteration_ratio, 4),
             force_converge=force_converge,
