@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import time
 from typing import Any, Literal
@@ -80,6 +81,84 @@ def _collect_known_files(state: ReviewState) -> set[str]:
     return known
 
 
+def suppress_known_false_positives(
+    findings: list[RiskFinding],
+    recalled_memories: list[dict[str, Any]],
+    *,
+    harness: AgentHarness,
+) -> tuple[list[RiskFinding], list[dict[str, Any]], list[GuardrailEvent]]:
+    """Suppress findings matching recalled repository false-positive feedback memories."""
+    fp_memories = [
+        m
+        for m in recalled_memories
+        if isinstance(m, dict)
+        and isinstance(m.get("entry"), dict)
+        and m["entry"].get("memory_kind") == "false_positive"
+    ]
+    if not fp_memories:
+        return findings, [], []
+
+    kept: list[RiskFinding] = []
+    suppressed: list[dict[str, Any]] = []
+    events: list[GuardrailEvent] = []
+
+    for finding in findings:
+        matched_entry: dict[str, Any] | None = None
+        matched_sim = 0.0
+        for hit in fp_memories:
+            entry = hit["entry"]
+            file_pat = str(entry.get("file_pattern") or "").strip()
+            cat = str(entry.get("category") or "").strip()
+            sym = str(entry.get("symbol_name") or "").strip()
+            sim = float(hit.get("similarity", 0.0))
+
+            file_ok = not file_pat or (
+                finding.file_path == file_pat
+                or fnmatch.fnmatch(finding.file_path, file_pat)
+                or fnmatch.fnmatch(finding.file_path.split("/")[-1], file_pat)
+            )
+            cat_ok = not cat or finding.category == cat
+            sym_ok = not sym or (
+                sym.lower() in finding.title.lower()
+                or sym.lower() in finding.description.lower()
+            )
+
+            # Require at least one structural anchor (file or category or symbol) to match
+            has_anchor = bool(file_pat or cat or sym)
+            if has_anchor and file_ok and cat_ok and sym_ok and sim >= 0.15:
+                matched_entry = entry
+                matched_sim = sim
+                break
+
+        if matched_entry is not None:
+            suppressed.append(
+                {
+                    "finding_id": finding.id,
+                    "title": finding.title,
+                    "category": finding.category,
+                    "file_path": finding.file_path,
+                    "memory_id": matched_entry.get("id", ""),
+                    "similarity": matched_sim,
+                    "reason": matched_entry.get("content", ""),
+                }
+            )
+            ev = harness.record_event(
+                event_type="false_positive_suppressed",
+                node="skeptic_reviewer",
+                detail=(
+                    f"Suppressed finding '{finding.id}' ({finding.title}) via repo memory "
+                    f"{matched_entry.get('id', '')} (sim={matched_sim:.2f}): "
+                    f"{str(matched_entry.get('content', ''))[:140]}"
+                ),
+                action_taken="suppressed_known_false_positive",
+            )
+            events.append(ev)
+        else:
+            kept.append(finding)
+
+    return kept, suppressed, events
+
+
 def should_require_hitl(
     findings: list[RiskFinding],
     sandbox_status: str,
@@ -132,6 +211,13 @@ async def skeptic_reviewer_node(
         known_files,
         harness=active_harness,
     )
+    recalled_memories = list(state.get("recalled_memories") or [])
+    verified_findings, suppressed_findings, fp_events = suppress_known_false_positives(
+        verified_findings,
+        recalled_memories,
+        harness=active_harness,
+    )
+    local_events.extend(fp_events)
 
     errors: list[str] = []
     decision: SkepticDecision = "proceed_to_report"
@@ -276,6 +362,7 @@ async def skeptic_reviewer_node(
 
     return {
         "risk_findings": verified_findings,
+        "suppressed_findings": suppressed_findings,
         "skeptic_decision": decision,
         "force_converged": force_converged,
         "hitl_reason": hitl_reason,

@@ -50,6 +50,7 @@ GuardrailEventType = Literal[
     "artifact_read",
     "context_compressed",
     "prompt_injection_detected",
+    "false_positive_suppressed",
 ]
 
 
@@ -80,6 +81,7 @@ class HumanDecision(BaseModel):
     comment: str = ""
     follow_up_instructions: str = ""
     target_symbols: list[str] = Field(default_factory=list)
+    false_positive_finding_ids: list[str] = Field(default_factory=list)
     decided_at: str = Field(default_factory=lambda: datetime.now(tz=UTC).isoformat())
 
 
@@ -235,6 +237,9 @@ class ReviewReport(BaseModel):
     human_decision: HumanDecision | None = None
     human_decision_history: list[HumanDecision] = Field(default_factory=list)
     iterations_completed: int = 1
+    recalled_memories_count: int = 0
+    suppressed_findings_count: int = 0
+    routing_summary: dict[str, Any] = Field(default_factory=dict)
     budget_summary: dict[str, Any] = Field(default_factory=dict)
     guardrail_events: list[GuardrailEvent] = Field(default_factory=list)
     execution_trace: list[NodeExecutionEvent] = Field(default_factory=list)
@@ -266,8 +271,10 @@ class ReviewState(TypedDict, total=False):
     sandbox_timeout_sec: int
     max_call_depth: int
 
-    # --- Triage planning ---
+    # --- Triage planning & long-term memory ---
     investigation_plan: InvestigationPlan
+    recalled_memories: list[dict[str, Any]]
+    suppressed_findings: list[dict[str, Any]]
     llm_mode: LLMMode
 
     # --- Parallel branch 1: AST Impact ---

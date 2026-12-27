@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any, Literal
 
@@ -16,9 +17,14 @@ from pr_sentinel.agent.state import (
     ReviewState,
     SandboxVerificationBundle,
 )
+from pr_sentinel.memory.repo_memory import RepoMemoryStore
 
 
-async def hitl_gate_node(state: ReviewState) -> dict[str, Any]:
+async def hitl_gate_node(
+    state: ReviewState,
+    *,
+    memory_store: RepoMemoryStore | None = None,
+) -> dict[str, Any]:
     """Pause the state machine via `interrupt()` until an engineer submits a `HumanDecision`."""
     start = time.perf_counter()
     bundle = state["diff_bundle"]
@@ -63,6 +69,22 @@ async def hitl_gate_node(state: ReviewState) -> dict[str, Any]:
             action="approve",
             comment=str(raw_resume),
         )
+
+    # Persist human-dismissed false positive findings into long-term repo memory (M11)
+    if memory_store is not None and decision.false_positive_finding_ids:
+        findings_by_id = {f.id: f for f in findings}
+        for fid in decision.false_positive_finding_ids:
+            fp_finding = findings_by_id.get(fid)
+            if fp_finding is None:
+                continue
+            await asyncio.to_thread(
+                memory_store.record_false_positive_feedback,
+                repo_full_name=bundle.metadata.repo_full_name,
+                file_pattern=fp_finding.file_path,
+                category=fp_finding.category,
+                rationale=decision.comment or f"Dismissed false positive: {fp_finding.title}",
+                reviewer=decision.reviewer,
+            )
 
     duration_ms = round((time.perf_counter() - start) * 1000, 2)
     current_iteration = int(state.get("iteration_count", 1))

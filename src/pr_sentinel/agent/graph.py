@@ -42,12 +42,16 @@ from pr_sentinel.agent.state import (
 from pr_sentinel.harness.guardrails import AgentHarness, BudgetConfig
 from pr_sentinel.ingestion.models import PRDiffBundle
 from pr_sentinel.llm.client import LLMClient, OpenAICompatibleLLMClient
+from pr_sentinel.llm.model_router import ModelRouter
+from pr_sentinel.memory.repo_memory import RepoMemoryStore
 
 
 def build_review_graph(
     *,
     mcp_manager: MCPClientManager,
     llm: LLMClient | None = None,
+    model_router: ModelRouter | None = None,
+    memory_store: RepoMemoryStore | None = None,
     harness: AgentHarness | None = None,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
 ) -> CompiledStateGraph[Any, Any, Any, Any]:
@@ -68,13 +72,44 @@ def build_review_graph(
     active_harness = harness or AgentHarness()
     builder: StateGraph[Any, Any, Any, Any] = StateGraph(ReviewState)
 
+    triage_llm: LLMClient | None = (
+        model_router.for_task("triage_planning", node_name="triage_planner")
+        if model_router is not None
+        else llm
+    )
+    impact_llm: LLMClient | None = (
+        model_router.for_task("impact_reasoning", node_name="impact_analyzer")
+        if model_router is not None
+        else llm
+    )
+    skeptic_llm: LLMClient | None = (
+        model_router.for_task("skeptic_review", node_name="skeptic_reviewer")
+        if model_router is not None
+        else llm
+    )
+    report_llm: LLMClient | None = (
+        model_router.for_task("report_synthesis", node_name="report_generator")
+        if model_router is not None
+        else llm
+    )
+
     builder.add_node(
         "triage_planner",
-        partial(triage_planner_node, llm=llm, harness=active_harness),
+        partial(
+            triage_planner_node,
+            llm=triage_llm,
+            harness=active_harness,
+            memory_store=memory_store,
+        ),
     )
     builder.add_node(
         "impact_analyzer",
-        partial(impact_analyzer_node, mcp_manager=mcp_manager, llm=llm, harness=active_harness),
+        partial(
+            impact_analyzer_node,
+            mcp_manager=mcp_manager,
+            llm=impact_llm,
+            harness=active_harness,
+        ),
     )
     builder.add_node(
         "git_archaeologist",
@@ -87,12 +122,17 @@ def build_review_graph(
     )
     builder.add_node(
         "skeptic_reviewer",
-        partial(skeptic_reviewer_node, llm=llm, harness=active_harness),
+        partial(skeptic_reviewer_node, llm=skeptic_llm, harness=active_harness),
     )
-    builder.add_node("hitl_gate", hitl_gate_node)
+    builder.add_node("hitl_gate", partial(hitl_gate_node, memory_store=memory_store))
     builder.add_node(
         "report_generator",
-        partial(report_generator_node, llm=llm, harness=active_harness),
+        partial(
+            report_generator_node,
+            llm=report_llm,
+            harness=active_harness,
+            model_router=model_router,
+        ),
     )
 
     # Fan-out from triage_planner to parallel AST + Git branches
@@ -189,6 +229,8 @@ async def start_pr_review(
     mcp_manager: MCPClientManager | None = None,
     server_configs: list[MCPServerConfig] | None = None,
     llm: LLMClient | None = None,
+    model_router: ModelRouter | None = None,
+    memory_store: RepoMemoryStore | None = None,
     harness: AgentHarness | None = None,
     budget_config: BudgetConfig | None = None,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
@@ -218,9 +260,17 @@ async def start_pr_review(
         )
 
     active_thread_id = thread_id or f"review-{uuid.uuid4().hex[:12]}"
-    active_llm: LLMClient | None = (
-        (llm if llm is not None else OpenAICompatibleLLMClient()) if use_llm else None
-    )
+    active_router: ModelRouter | None = model_router if use_llm else None
+    active_llm: LLMClient | None = None
+    if use_llm and active_router is None:
+        if llm is not None:
+            active_llm = llm
+        else:
+            default_client = OpenAICompatibleLLMClient()
+            if default_client.is_configured:
+                active_router = ModelRouter(strong_client=default_client)
+            else:
+                active_llm = default_client
 
     if harness is not None:
         active_harness = harness
@@ -267,6 +317,8 @@ async def start_pr_review(
         compiled = build_review_graph(
             mcp_manager=active_mcp,
             llm=active_llm,
+            model_router=active_router,
+            memory_store=memory_store,
             harness=active_harness,
             checkpointer=active_saver,
         )
@@ -299,6 +351,8 @@ async def resume_pr_review(
     mcp_manager: MCPClientManager | None = None,
     server_configs: list[MCPServerConfig] | None = None,
     llm: LLMClient | None = None,
+    model_router: ModelRouter | None = None,
+    memory_store: RepoMemoryStore | None = None,
     harness: AgentHarness | None = None,
     budget_config: BudgetConfig | None = None,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
@@ -307,9 +361,10 @@ async def resume_pr_review(
     use_llm: bool = True,
 ) -> ReviewRunResult:
     """Resume a suspended HITL review thread from its persisted checkpoint."""
-    active_llm: LLMClient | None = (
-        (llm if llm is not None else OpenAICompatibleLLMClient()) if use_llm else None
-    )
+    active_router: ModelRouter | None = model_router if use_llm else None
+    active_llm: LLMClient | None = None
+    if use_llm and active_router is None:
+        active_llm = llm if llm is not None else OpenAICompatibleLLMClient()
     active_harness = harness or AgentHarness(
         budget_config=budget_config or BudgetConfig.from_settings()
     )
@@ -326,6 +381,8 @@ async def resume_pr_review(
         compiled = build_review_graph(
             mcp_manager=active_mcp,
             llm=active_llm,
+            model_router=active_router,
+            memory_store=memory_store,
             harness=active_harness,
             checkpointer=active_saver,
         )
@@ -388,6 +445,8 @@ async def run_pr_review(
     mcp_manager: MCPClientManager | None = None,
     server_configs: list[MCPServerConfig] | None = None,
     llm: LLMClient | None = None,
+    model_router: ModelRouter | None = None,
+    memory_store: RepoMemoryStore | None = None,
     harness: AgentHarness | None = None,
     budget_config: BudgetConfig | None = None,
     use_llm: bool = True,
@@ -403,6 +462,8 @@ async def run_pr_review(
         mcp_manager=mcp_manager,
         server_configs=server_configs,
         llm=llm,
+        model_router=model_router,
+        memory_store=memory_store,
         harness=harness,
         budget_config=budget_config,
         checkpointer_backend="memory",

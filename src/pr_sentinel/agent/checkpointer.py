@@ -52,6 +52,8 @@ CHECKPOINT_ALLOWED_TYPES: tuple[tuple[str, str], ...] = (
     ("pr_sentinel.agent.state", "HumanDecision"),
     ("pr_sentinel.agent.state", "HITLInterruptPayload"),
     ("pr_sentinel.agent.state", "ReviewReport"),
+    ("pr_sentinel.memory.repo_memory", "MemoryEntry"),
+    ("pr_sentinel.memory.repo_memory", "MemoryRecallHit"),
 )
 
 

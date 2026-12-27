@@ -24,6 +24,7 @@ from pr_sentinel.agent.state import (
 )
 from pr_sentinel.harness.guardrails import AgentHarness
 from pr_sentinel.llm.client import LLMClient, LLMClientError
+from pr_sentinel.llm.model_router import ModelRouter
 
 
 class _ReportRefinement(BaseModel):
@@ -331,6 +332,7 @@ async def report_generator_node(
     *,
     llm: LLMClient | None = None,
     harness: AgentHarness | None = None,
+    model_router: ModelRouter | None = None,
 ) -> dict[str, Any]:
     """Final LangGraph node: produce a validated, evidence-backed `ReviewReport`."""
     start = time.perf_counter()
@@ -429,6 +431,9 @@ async def report_generator_node(
 
     budget_summary = active_harness.budget.check().model_dump()
     all_guardrail_events = [*prior_guardrail_events, *local_guardrail_events]
+    recalled_memories = list(state.get("recalled_memories") or [])
+    suppressed_findings = list(state.get("suppressed_findings") or [])
+    routing_summary = model_router.get_summary().model_dump() if model_router is not None else {}
 
     report = ReviewReport(
         repo_full_name=meta.repo_full_name,
@@ -470,6 +475,9 @@ async def report_generator_node(
         human_decision=human_decision,
         human_decision_history=human_decision_history,
         iterations_completed=iterations_completed,
+        recalled_memories_count=len(recalled_memories),
+        suppressed_findings_count=len(suppressed_findings),
+        routing_summary=routing_summary,
         budget_summary=budget_summary,
         guardrail_events=all_guardrail_events,
         execution_trace=[*prior_trace, final_event],
