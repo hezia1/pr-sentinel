@@ -55,6 +55,9 @@ class Settings(BaseSettings):
     llm_strong_model: str = "gpt-4o"
     llm_light_model: str = "gpt-4o-mini"
     llm_embedding_model: str = "text-embedding-3-small"
+    llm_embedding_base_url: str = ""
+    llm_embedding_api_key: SecretStr = Field(default=SecretStr(""))
+    llm_embedding_dim: int = Field(default=256, ge=32, le=4096)
 
     # --- GitHub Integration ---
     github_token: SecretStr = Field(default=SecretStr(""))

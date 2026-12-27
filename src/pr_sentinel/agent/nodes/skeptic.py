@@ -110,7 +110,7 @@ def suppress_known_false_positives(
             file_pat = str(entry.get("file_pattern") or "").strip()
             cat = str(entry.get("category") or "").strip()
             sym = str(entry.get("symbol_name") or "").strip()
-            sim = float(hit.get("similarity", 0.0))
+            sim = float(hit.get("effective_score") or hit.get("similarity", 0.0))
 
             file_ok = not file_pat or (
                 finding.file_path == file_pat
