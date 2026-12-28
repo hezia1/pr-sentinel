@@ -17,6 +17,7 @@ from pr_sentinel.agent.mcp_client import MCPClientManager, MCPServerConfig
 from pr_sentinel.api.routes import router
 from pr_sentinel.api.service import ReviewGatewayService
 from pr_sentinel.config import Settings, get_settings
+from pr_sentinel.infra.observability import ObservabilityBackend
 from pr_sentinel.infra.redis_cache import (
     DEFAULT_CACHE_TTL_SEC,
     DEFAULT_LOCK_TTL_SEC,
@@ -33,6 +34,7 @@ def create_app(
     service: ReviewGatewayService | None = None,
     cache: ReviewCacheBackend | None = None,
     memory_store: RepoMemoryStore | None = None,
+    observability_backend: ObservabilityBackend | None = None,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
     checkpointer_backend: CheckpointerBackend = "postgres",
     mcp_manager: MCPClientManager | None = None,
@@ -53,6 +55,7 @@ def create_app(
         settings=active_settings,
         cache=cache,
         memory_store=memory_store,
+        observability_backend=observability_backend,
         checkpointer=checkpointer,
         checkpointer_backend=checkpointer_backend,
         mcp_manager=mcp_manager,

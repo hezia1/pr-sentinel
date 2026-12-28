@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import uuid
 from collections.abc import Awaitable, Callable
@@ -43,6 +44,7 @@ from pr_sentinel.agent.state import (
     ReviewState,
 )
 from pr_sentinel.harness.guardrails import AgentHarness, BudgetConfig
+from pr_sentinel.infra.observability import ReviewTracer
 from pr_sentinel.ingestion.models import PRDiffBundle
 from pr_sentinel.llm.client import LLMClient, OpenAICompatibleLLMClient
 from pr_sentinel.llm.model_router import ModelRouter
@@ -276,19 +278,24 @@ async def _run_compiled_graph(
     *,
     thread_id: str,
     on_event: GraphEventCallback | None = None,
+    tracer: ReviewTracer | None = None,
 ) -> ReviewRunResult:
     """Execute a compiled LangGraph via `ainvoke` or live `astream` updates."""
+    thread_cfg: RunnableConfig = {"configurable": {"thread_id": thread_id}}
     if on_event is None:
         raw_output = await compiled.ainvoke(graph_input, config=config)
-        checkpoint_id = await _latest_checkpoint_id(
-            compiled,
-            {"configurable": {"thread_id": thread_id}},
-        )
-        return _build_run_result(
+        checkpoint_id = await _latest_checkpoint_id(compiled, thread_cfg)
+        result = _build_run_result(
             thread_id=thread_id,
             raw_output=raw_output,
             checkpoint_id=checkpoint_id,
         )
+        if tracer is not None and isinstance(raw_output, dict):
+            tracer.sync_graph_state_spans(
+                execution_trace=list(raw_output.get("execution_trace") or []),
+                tool_call_log=list(raw_output.get("tool_call_log") or []),
+            )
+        return result
 
     captured_interrupt: HITLInterruptPayload | None = None
     async for chunk in compiled.astream(graph_input, config=config, stream_mode="updates"):
@@ -318,8 +325,14 @@ async def _run_compiled_graph(
                     },
                 )
 
-    thread_cfg: RunnableConfig = {"configurable": {"thread_id": thread_id}}
     latest_cid = await _latest_checkpoint_id(compiled, thread_cfg)
+    snapshot = await compiled.aget_state(thread_cfg)
+    values = snapshot.values if isinstance(snapshot.values, dict) else {}
+    if tracer is not None:
+        tracer.sync_graph_state_spans(
+            execution_trace=list(values.get("execution_trace") or []),
+            tool_call_log=list(values.get("tool_call_log") or []),
+        )
     if captured_interrupt is not None:
         return ReviewRunResult(
             thread_id=thread_id,
@@ -328,8 +341,6 @@ async def _run_compiled_graph(
             checkpoint_id=latest_cid,
         )
 
-    snapshot = await compiled.aget_state(thread_cfg)
-    values = snapshot.values if isinstance(snapshot.values, dict) else {}
     return _build_run_result(
         thread_id=thread_id,
         raw_output=values,
@@ -359,6 +370,7 @@ async def start_pr_review(
     max_call_depth: int = 2,
     max_iterations: int | None = None,
     on_event: GraphEventCallback | None = None,
+    tracer: ReviewTracer | None = None,
 ) -> ReviewRunResult:
     """Start a persisted LangGraph review that pauses at `HITL_Gate` on High/Critical risk."""
     resolved_repo = (
@@ -427,6 +439,30 @@ async def start_pr_review(
     }
     config: RunnableConfig = {"configurable": {"thread_id": active_thread_id}}
 
+    if tracer is not None:
+        tracer.start_trace(
+            tags=[
+                f"repo:{diff_bundle.metadata.repo_full_name}",
+                f"sandbox:{'on' if enable_sandbox else 'off'}",
+                f"hitl:{'on' if enable_hitl else 'off'}",
+            ],
+            metadata={
+                "thread_id": active_thread_id,
+                "repo_full_name": diff_bundle.metadata.repo_full_name,
+                "base_ref": diff_bundle.metadata.base_ref,
+                "head_ref": diff_bundle.metadata.head_ref,
+                "base_sha": diff_bundle.metadata.base_sha,
+                "head_sha": diff_bundle.metadata.head_sha,
+            },
+            input_data={
+                "pr_title": diff_bundle.metadata.title,
+                "files_count": len(diff_bundle.files),
+                "python_files_count": len(diff_bundle.python_files),
+            },
+        )
+        if active_router is not None:
+            active_router.set_tracer(tracer)
+
     async def _execute(
         active_mcp: MCPClientManager,
         active_saver: BaseCheckpointSaver[Any],
@@ -439,13 +475,21 @@ async def start_pr_review(
             harness=active_harness,
             checkpointer=active_saver,
         )
-        return await _run_compiled_graph(
+        result = await _run_compiled_graph(
             compiled,
             initial_state,
             config,
             thread_id=active_thread_id,
             on_event=on_event,
+            tracer=tracer,
         )
+        if tracer is not None:
+            if result.report is not None:
+                result.report.trace_id = tracer.trace_id
+                result.report.trace_url = tracer.trace_url
+                tracer.record_review_outcome(result.report)
+            await asyncio.to_thread(tracer.flush)
+        return result
 
     if checkpointer is not None:
         if mcp_manager is not None:
@@ -477,6 +521,7 @@ async def resume_pr_review(
     postgres_dsn: str | None = None,
     use_llm: bool = True,
     on_event: GraphEventCallback | None = None,
+    tracer: ReviewTracer | None = None,
 ) -> ReviewRunResult:
     """Resume a suspended HITL review thread from its persisted checkpoint."""
     active_router: ModelRouter | None = model_router if use_llm else None
@@ -509,13 +554,25 @@ async def resume_pr_review(
             raise ValueError(
                 f"No persisted checkpoint found for thread_id='{thread_id}'."
             )
-        return await _run_compiled_graph(
+        if tracer is not None:
+            if active_router is not None:
+                active_router.set_tracer(tracer)
+            tracer.record_human_feedback_score(decision)
+        result = await _run_compiled_graph(
             compiled,
             Command(resume=decision.model_dump()),
             config,
             thread_id=thread_id,
             on_event=on_event,
+            tracer=tracer,
         )
+        if tracer is not None:
+            if result.report is not None:
+                result.report.trace_id = tracer.trace_id
+                result.report.trace_url = tracer.trace_url
+                tracer.record_review_outcome(result.report)
+            await asyncio.to_thread(tracer.flush)
+        return result
 
     if checkpointer is not None:
         if mcp_manager is not None:
@@ -566,6 +623,7 @@ async def run_pr_review(
     sandbox_timeout_sec: int = 60,
     max_call_depth: int = 2,
     max_iterations: int | None = None,
+    tracer: ReviewTracer | None = None,
 ) -> ReviewReport:
     """Execute a non-interactive end-to-end PR review (HITL disabled) and return `ReviewReport`."""
     result = await start_pr_review(
@@ -585,6 +643,7 @@ async def run_pr_review(
         sandbox_timeout_sec=sandbox_timeout_sec,
         max_call_depth=max_call_depth,
         max_iterations=max_iterations,
+        tracer=tracer,
     )
     if result.report is None:
         raise RuntimeError("Non-interactive PR review did not return a ReviewReport.")

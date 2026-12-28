@@ -15,6 +15,7 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from pr_sentinel.agent.state import ReviewReport
 from pr_sentinel.api.app import create_app
+from pr_sentinel.infra.observability import NoOpObservabilityBackend
 from pr_sentinel.infra.redis_cache import (
     InMemoryReviewCache,
     RedisReviewCache,
@@ -135,6 +136,7 @@ async def test_submit_review_streams_sse_and_hits_idempotent_cache(
     app = create_app(
         cache=cache,
         memory_store=InMemoryRepoMemoryStore(),
+        observability_backend=NoOpObservabilityBackend(),
         checkpointer=MemorySaver(),
     )
     transport = httpx.ASGITransport(app=app)
@@ -206,6 +208,7 @@ async def test_concurrent_duplicate_submissions_coalesce_via_lock(
     app = create_app(
         cache=cache,
         memory_store=InMemoryRepoMemoryStore(),
+        observability_backend=NoOpObservabilityBackend(),
         checkpointer=MemorySaver(),
     )
     transport = httpx.ASGITransport(app=app)
@@ -240,6 +243,7 @@ async def test_hitl_interrupt_sse_and_resume_with_false_positive_memory(
     app = create_app(
         cache=InMemoryReviewCache(),
         memory_store=memory_store,
+        observability_backend=NoOpObservabilityBackend(),
         checkpointer=MemorySaver(),
     )
     transport = httpx.ASGITransport(app=app)
@@ -320,6 +324,7 @@ async def test_memory_routes_and_gateway_error_responses() -> None:
     app = create_app(
         cache=InMemoryReviewCache(),
         memory_store=InMemoryRepoMemoryStore(),
+        observability_backend=NoOpObservabilityBackend(),
         checkpointer=MemorySaver(),
     )
     transport = httpx.ASGITransport(app=app)
@@ -479,11 +484,13 @@ async def test_multi_worker_cross_instance_sse_and_restart_resilience(
     app_worker_a = create_app(
         cache=shared_cache,
         memory_store=shared_memory,
+        observability_backend=NoOpObservabilityBackend(),
         checkpointer=shared_saver,
     )
     app_worker_b = create_app(
         cache=shared_cache,
         memory_store=shared_memory,
+        observability_backend=NoOpObservabilityBackend(),
         checkpointer=shared_saver,
     )
     try:
@@ -545,6 +552,7 @@ async def test_api_key_auth_and_sliding_window_rate_limit(
     app = create_app(
         cache=InMemoryReviewCache(),
         memory_store=InMemoryRepoMemoryStore(),
+        observability_backend=NoOpObservabilityBackend(),
         checkpointer=MemorySaver(),
         api_auth_key="sentinel-secret-key",
         rate_limit_requests=2,

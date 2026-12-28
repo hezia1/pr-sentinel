@@ -18,7 +18,8 @@
 - [x] **M10：Tool Output Offloading 与上下文压缩**（超 1500 Token 工具大结果自动落盘卸载为 `artifact_id` 指针、本地 `read_artifact` 按行精准翻页回查、保工具配对的滑动窗口压缩、以及 `<untrusted_code_diff>` 标签逃逸净化与 Prompt 注入检测）
 - [x] **M11：长期记忆（pgvector）与模型分级路由**（PostgreSQL `pgvector` `<=>` 余弦相似度召回、人工误报反馈学习与自动抑制闭环、`ModelRouter` 强/弱模型按任务分级路由与 Token 占比统计）
 - [x] **M12：FastAPI 后端网关、SSE 流式与 Redis 治理**（异步 FastAPI REST + `text/event-stream` 实时 SSE 节点流与 `Last-Event-ID` 断点续传、Redis 幂等缓存与 Lua 原子分布式任务锁防重、HITL 在线审批恢复与长期记忆 REST 接口）
-- [ ] **M13：Langfuse 全链路可观测性集成**
+- [x] **M13：Langfuse 全链路可观测性集成**（Langfuse v2 Batch Ingestion + Query 客户端、PR 级 `Trace` / 节点与 MCP 工具 `Span` / 强弱模型 `Generation`（客观 Token 与延迟，无美元估价）以及 HITL 人工审批 `Score` 回传、故障 Fail-Open 隔离）
+- [ ] **M14：React + TS 前端工作台与调用链可视化**
 
 ## 目录结构
 
@@ -108,6 +109,9 @@ uv run python scripts/verify_memory_and_routing.py
 # M12：FastAPI 后端网关 + 实时 SSE 流式 + 本地 Redis 缓存与锁自检（或启动 HTTP 服务）
 uv run python scripts/verify_api_gateway.py
 uv run pr-sentinel-api --host 127.0.0.1 --port 8000
+
+# M13：真实 Langfuse v2 全链路 Trace / Span / Generation / HITL Score 埋点与回查自检
+uv run python scripts/verify_observability.py
 
 # 运行单元测试与代码质量检查
 uv run pytest -m "not integration"

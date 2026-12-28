@@ -234,6 +234,8 @@ class ReviewReport(BaseModel):
     sandbox_summary: dict[str, Any] = Field(default_factory=dict)
     degraded_components: list[str] = Field(default_factory=list)
     thread_id: str | None = None
+    trace_id: str | None = None
+    trace_url: str | None = None
     human_decision: HumanDecision | None = None
     human_decision_history: list[HumanDecision] = Field(default_factory=list)
     iterations_completed: int = 1

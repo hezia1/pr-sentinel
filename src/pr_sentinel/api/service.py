@@ -35,6 +35,12 @@ from pr_sentinel.api.schemas import (
     SSEEventRecord,
 )
 from pr_sentinel.config import Settings, get_settings
+from pr_sentinel.infra.observability import (
+    ObservabilityBackend,
+    ReviewTracer,
+    build_observability_backend,
+    create_review_tracer,
+)
 from pr_sentinel.infra.redis_cache import (
     DEFAULT_CACHE_TTL_SEC,
     DEFAULT_LOCK_TTL_SEC,
@@ -138,6 +144,7 @@ class ReviewGatewayService:
         settings: Settings | None = None,
         cache: ReviewCacheBackend | None = None,
         memory_store: RepoMemoryStore | None = None,
+        observability_backend: ObservabilityBackend | None = None,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
         checkpointer_backend: CheckpointerBackend = "postgres",
         mcp_manager: MCPClientManager | None = None,
@@ -162,6 +169,11 @@ class ReviewGatewayService:
             memory_store
             if memory_store is not None
             else self._init_default_memory_store()
+        )
+        self._observability_backend: ObservabilityBackend = (
+            observability_backend
+            if observability_backend is not None
+            else build_observability_backend(self._settings)
         )
         self._checkpointer = checkpointer
         self._checkpointer_backend: CheckpointerBackend = checkpointer_backend
@@ -443,6 +455,14 @@ class ReviewGatewayService:
         bg_task.add_done_callback(self._bg_tasks.discard)
         return stored.to_response()
 
+    def _build_review_tracer(self, stored: _StoredReviewTask) -> ReviewTracer:
+        return create_review_tracer(
+            trace_id=stored.review_id,
+            session_id=f"{stored.repo_full_name}@{stored.head_sha[:12]}",
+            settings=self._settings,
+            backend=self._observability_backend,
+        )
+
     async def _execute_review_task(
         self,
         stored: _StoredReviewTask,
@@ -472,6 +492,7 @@ class ReviewGatewayService:
                     data_dict = ev_data if isinstance(ev_data, dict) else {"value": ev_data}
                     await self._publish_event(stored, ev_name, data_dict)
 
+                tracer = self._build_review_tracer(stored)
                 result: ReviewRunResult = await start_pr_review(
                     bundle,
                     thread_id=stored.review_id,
@@ -490,6 +511,7 @@ class ReviewGatewayService:
                     max_call_depth=req.max_call_depth,
                     max_iterations=req.max_iterations,
                     on_event=_on_graph_event,
+                    tracer=tracer,
                 )
                 await self._apply_run_result(stored, result)
         except Exception as exc:
@@ -615,6 +637,7 @@ class ReviewGatewayService:
                     data_dict = ev_data if isinstance(ev_data, dict) else {"value": ev_data}
                     await self._publish_event(stored, ev_name, data_dict)
 
+                tracer = self._build_review_tracer(stored)
                 result = await resume_pr_review(
                     stored.review_id,
                     decision,
@@ -628,6 +651,7 @@ class ReviewGatewayService:
                     postgres_dsn=self._settings.postgres_dsn,
                     use_llm=stored.use_llm,
                     on_event=_on_graph_event,
+                    tracer=tracer,
                 )
                 await self._apply_run_result(stored, result)
         except Exception as exc:
@@ -702,7 +726,8 @@ class ReviewGatewayService:
         sent_seq = max(0, last_event_id)
         cursor_stream_id = "0-0"
 
-        # 1. Replay buffered events from Redis Stream (handles late join & Last-Event-ID reconnect)
+        # 1. Replay all buffered events from Redis Stream (handles late join & page refresh)
+        #    Do NOT stop early on historical `hitl_required` if the review has already resumed.
         initial_entries = await asyncio.to_thread(
             self._cache.read_stream_events,
             review_id,
@@ -720,8 +745,6 @@ class ReviewGatewayService:
                     timestamp=item.timestamp,
                     data=item.data,
                 )
-                if item.event in _STREAM_STOP_EVENTS:
-                    return
 
         latest = await self._load_task(review_id)
         if latest is None or latest.status in _STREAM_STOP_STATUSES:

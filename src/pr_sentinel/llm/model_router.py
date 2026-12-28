@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
@@ -12,6 +12,26 @@ from pr_sentinel.config import Settings, get_settings
 from pr_sentinel.llm.client import LLMClient, LLMResponse, OpenAICompatibleLLMClient
 
 logger = logging.getLogger(__name__)
+
+
+class GenerationRecorder(Protocol):
+    """Minimal protocol implemented by `ReviewTracer` for LLM generation telemetry."""
+
+    def record_generation(
+        self,
+        *,
+        node_name: str,
+        task_type: str,
+        tier: str,
+        model: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        total_tokens: int,
+        duration_ms: float,
+        input_preview: str | None = None,
+        output_preview: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> Any: ...
 
 ModelTier = Literal["strong", "light"]
 TaskType = Literal[
@@ -113,6 +133,7 @@ class ModelRouter:
         strong_model: str | None = None,
         light_model: str | None = None,
         task_tier_map: dict[TaskType, ModelTier] | None = None,
+        tracer: GenerationRecorder | None = None,
     ) -> None:
         active_settings = settings or get_settings()
         self.strong_model = strong_model or active_settings.llm_strong_model
@@ -132,7 +153,12 @@ class ModelRouter:
         self._light_client: LLMClient = (
             light_client if light_client is not None else self._strong_client
         )
+        self._tracer: GenerationRecorder | None = tracer
         self._entries: list[RoutingLogEntry] = []
+
+    def set_tracer(self, tracer: GenerationRecorder | None) -> None:
+        """Attach or detach an observability tracer (e.g. `ReviewTracer`) for LLM telemetry."""
+        self._tracer = tracer
 
     @property
     def is_configured(self) -> bool:
@@ -191,6 +217,22 @@ class ModelRouter:
             duration_ms=duration_ms,
         )
         self._entries.append(entry)
+        if self._tracer is not None:
+            input_preview = (
+                str(messages[-1].get("content", ""))[:500] if messages else None
+            )
+            self._tracer.record_generation(
+                node_name=node_name,
+                task_type=task_type,
+                tier=tier,
+                model=entry.model,
+                prompt_tokens=usage.prompt_tokens,
+                completion_tokens=usage.completion_tokens,
+                total_tokens=total_tokens,
+                duration_ms=duration_ms,
+                input_preview=input_preview,
+                output_preview=response.content[:500] if response.content else None,
+            )
         logger.info(
             "model_router node=%s task=%s tier=%s model=%s tokens=%d latency_ms=%.1f",
             node_name,
