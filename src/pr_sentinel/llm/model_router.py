@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
@@ -28,6 +29,8 @@ class GenerationRecorder(Protocol):
         completion_tokens: int,
         total_tokens: int,
         duration_ms: float,
+        start_time: str | None = None,
+        end_time: str | None = None,
         input_preview: str | None = None,
         output_preview: str | None = None,
         metadata: dict[str, Any] | None = None,
@@ -195,6 +198,7 @@ class ModelRouter:
         client = self._strong_client if tier == "strong" else self._light_client
 
         start = time.perf_counter()
+        started_at = datetime.now(tz=UTC).isoformat()
         response = await client.complete(
             messages,
             model=target_model,
@@ -202,6 +206,7 @@ class ModelRouter:
             json_mode=json_mode,
             temperature=temperature,
         )
+        ended_at = datetime.now(tz=UTC).isoformat()
         duration_ms = round((time.perf_counter() - start) * 1000, 2)
 
         usage = response.usage
@@ -230,6 +235,8 @@ class ModelRouter:
                 completion_tokens=usage.completion_tokens,
                 total_tokens=total_tokens,
                 duration_ms=duration_ms,
+                start_time=started_at,
+                end_time=ended_at,
                 input_preview=input_preview,
                 output_preview=response.content[:500] if response.content else None,
             )

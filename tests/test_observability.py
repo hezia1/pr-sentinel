@@ -16,6 +16,7 @@ from pr_sentinel.agent.graph import run_pr_review
 from pr_sentinel.agent.state import HumanDecision
 from pr_sentinel.api.app import create_app
 from pr_sentinel.infra.observability import (
+    BoundedAsyncObservabilityBackend,
     InMemoryObservabilityBackend,
     LangfuseHTTPBackend,
     ReviewTracer,
@@ -239,6 +240,15 @@ async def test_langgraph_review_and_model_router_emit_full_trace_hierarchy(
     assert "node.report_generator" in span_names
     assert any(name.startswith("mcp.") for name in span_names)
 
+    # Real wall-clock chronological timestamps: triage starts/ends before report starts
+    spans_by_name = {s.name: s for s in captured["spans"]}
+    assert spans_by_name["node.triage_planner"].end_time <= (
+        spans_by_name["node.report_generator"].start_time
+    )
+    assert spans_by_name["node.triage_planner"].start_time <= (
+        spans_by_name["node.triage_planner"].end_time
+    )
+
     # Strong + light generations recorded with token counts
     tiers = {g.tier for g in captured["generations"]}
     assert tiers == {"strong", "light"}
@@ -314,7 +324,9 @@ def test_langfuse_backend_fails_open_when_unreachable() -> None:
         host="http://127.0.0.1:1",
         public_key="pk-test",
         secret_key="sk-test",
-        timeout_sec=0.5,
+        timeout_sec=0.3,
+        max_retries=1,
+        retry_base_delay_sec=0.01,
     )
     tracer = ReviewTracer(trace_id="trace-failopen", backend=backend)
     tracer.start_trace(input_data={"pr": "offline"})
@@ -322,6 +334,75 @@ def test_langfuse_backend_fails_open_when_unreachable() -> None:
     assert summary.events_sent == 1
     assert summary.events_succeeded == 0
     assert summary.events_failed == 1
+
+
+def test_langfuse_exponential_backoff_retry_and_4xx_no_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Transient 503 retries and recovers; non-retryable 401 fails immediately without retrying."""
+    calls: list[int] = []
+
+    def _fake_post_transient(*args: Any, **kwargs: Any) -> httpx.Response:
+        _ = args, kwargs
+        calls.append(len(calls) + 1)
+        if len(calls) < 3:
+            return httpx.Response(503, text="Service Unavailable")
+        return httpx.Response(207, json={"successes": [{"id": "1", "status": 201}], "errors": []})
+
+    monkeypatch.setattr(httpx, "post", _fake_post_transient)
+    backend = LangfuseHTTPBackend(
+        host="http://127.0.0.1:3000",
+        public_key="pk-test",
+        secret_key="sk-test",
+        max_retries=3,
+        retry_base_delay_sec=0.005,
+    )
+    tracer = ReviewTracer(trace_id="trace-retry-ok", backend=backend)
+    tracer.start_trace(input_data={"retry": True})
+    summary = tracer.flush()
+    assert summary.events_succeeded == 1
+    assert summary.events_failed == 0
+    assert len(calls) == 3
+
+    # 401 Unauthorized must NOT be retried
+    auth_calls: list[int] = []
+
+    def _fake_post_401(*args: Any, **kwargs: Any) -> httpx.Response:
+        _ = args, kwargs
+        auth_calls.append(1)
+        return httpx.Response(401, text="Unauthorized")
+
+    monkeypatch.setattr(httpx, "post", _fake_post_401)
+    tracer2 = ReviewTracer(trace_id="trace-401", backend=backend)
+    tracer2.start_trace(input_data={"auth": "bad"})
+    summary2 = tracer2.flush()
+    assert summary2.events_failed == 1
+    assert len(auth_calls) == 1
+
+
+def test_bounded_async_observability_backend_drain_and_backpressure() -> None:
+    """Bounded async queue delivers asynchronously on drain and drops safely when full."""
+    inner = InMemoryObservabilityBackend()
+    async_backend = BoundedAsyncObservabilityBackend(inner, max_queue_size=10)
+    try:
+        tracer = ReviewTracer(trace_id="trace-async-01", backend=async_backend)
+        tracer.start_trace(input_data={"mode": "async"})
+        tracer.record_node_span("triage_planner", status="ok", duration_ms=12.0)
+        summary = tracer.flush()
+        assert summary.events_sent == 2
+        assert async_backend.drain(timeout_sec=3.0) is True
+        assert async_backend.delivered_events == 2
+        assert async_backend.dropped_batches == 0
+        assert len(inner.get_trace_bundle("trace-async-01")["spans"]) == 1
+    finally:
+        async_backend.close(timeout_sec=2.0)
+
+    # After close, further enqueues fail open & increment dropped_batches without raising
+    tracer_after = ReviewTracer(trace_id="trace-after-close", backend=async_backend)
+    tracer_after.start_trace()
+    after_sum = tracer_after.flush()
+    assert after_sum.events_failed == 1
+    assert async_backend.dropped_batches == 1
 
 
 @pytest.mark.integration

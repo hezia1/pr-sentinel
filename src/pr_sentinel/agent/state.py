@@ -198,6 +198,8 @@ class NodeExecutionEvent(BaseModel):
     node: str
     status: Literal["ok", "degraded", "skipped", "error"] = "ok"
     duration_ms: float = Field(default=0.0, ge=0.0)
+    started_at: str | None = None
+    ended_at: str | None = None
     summary: str = ""
     tool_calls: list[str] = Field(default_factory=list)
 
@@ -210,6 +212,8 @@ class ToolCallAuditEntry(BaseModel):
     server_name: str
     status: str
     duration_ms: float = 0.0
+    started_at: str | None = None
+    ended_at: str | None = None
     is_degraded: bool = False
     error_message: str | None = None
 

@@ -1,6 +1,7 @@
 """Infrastructure integrations: health checks, Redis cache/locks, Langfuse tracing (M1, M12-M13)."""
 
 from pr_sentinel.infra.observability import (
+    BoundedAsyncObservabilityBackend,
     GenerationRecord,
     InMemoryObservabilityBackend,
     LangfuseHTTPBackend,
@@ -35,6 +36,7 @@ __all__ = [
     "DEFAULT_LOCK_TTL_SEC",
     "DEFAULT_STREAM_TTL_SEC",
     "DEFAULT_TASK_TTL_SEC",
+    "BoundedAsyncObservabilityBackend",
     "GenerationRecord",
     "InMemoryObservabilityBackend",
     "InMemoryReviewCache",

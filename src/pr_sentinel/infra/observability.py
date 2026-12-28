@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import queue
 import threading
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
@@ -22,6 +25,7 @@ ScoreDataType = Literal["NUMERIC", "CATEGORICAL"]
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _DEFAULT_BATCH_SIZE = 40
+_RETRYABLE_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
 
 
 def _utc_now() -> datetime:
@@ -328,7 +332,7 @@ def _build_langfuse_batch_events(
 
 
 class LangfuseHTTPBackend:
-    """Direct Langfuse v2 REST Batch Ingestion & Query backend over `httpx` (fail-open)."""
+    """Direct Langfuse v2 REST Batch Ingestion & Query backend with exponential backoff retry."""
 
     def __init__(
         self,
@@ -339,6 +343,8 @@ class LangfuseHTTPBackend:
         project_id: str = "pr-sentinel-project",
         settings: Settings | None = None,
         timeout_sec: float = 5.0,
+        max_retries: int = 3,
+        retry_base_delay_sec: float = 0.2,
     ) -> None:
         active = settings or get_settings()
         self._host = (host or active.langfuse_host).rstrip("/")
@@ -352,6 +358,8 @@ class LangfuseHTTPBackend:
         ).strip()
         self._project_id = project_id
         self._timeout_sec = timeout_sec
+        self._max_retries = max(0, max_retries)
+        self._retry_base_delay_sec = max(0.0, retry_base_delay_sec)
         self._trust_env = not _is_loopback_url(self._host)
 
     @property
@@ -364,6 +372,73 @@ class LangfuseHTTPBackend:
 
     def build_trace_url(self, trace_id: str) -> str | None:
         return f"{self._host}/project/{self._project_id}/traces/{trace_id}"
+
+    def _post_chunk_with_retry(
+        self,
+        url: str,
+        auth: tuple[str, str],
+        chunk: list[dict[str, Any]],
+    ) -> tuple[int, int]:
+        attempts = self._max_retries + 1
+        for attempt in range(attempts):
+            try:
+                resp = httpx.post(
+                    url,
+                    auth=auth,
+                    json={"batch": chunk},
+                    timeout=self._timeout_sec,
+                    trust_env=self._trust_env,
+                )
+            except Exception as exc:
+                if attempt < self._max_retries:
+                    delay = self._retry_base_delay_sec * (2**attempt)
+                    logger.warning(
+                        "langfuse_ingestion_retry attempt=%d/%d delay=%.2fs err=%s",
+                        attempt + 1,
+                        self._max_retries,
+                        delay,
+                        exc,
+                    )
+                    if delay > 0:
+                        time.sleep(delay)
+                    continue
+                logger.warning("langfuse_ingestion_unreachable host=%s err=%s", self._host, exc)
+                return 0, len(chunk)
+
+            if resp.status_code in {200, 201, 207}:
+                payload = resp.json()
+                ok_items = payload.get("successes") or []
+                err_items = payload.get("errors") or []
+                if err_items:
+                    logger.warning(
+                        "langfuse_ingestion_partial_errors count=%d sample=%s",
+                        len(err_items),
+                        err_items[0],
+                    )
+                return len(ok_items), len(err_items)
+
+            # Retry only transient 429/5xx statuses; stop immediately on 4xx client/auth errors
+            if resp.status_code in _RETRYABLE_HTTP_STATUSES and attempt < self._max_retries:
+                delay = self._retry_base_delay_sec * (2**attempt)
+                logger.warning(
+                    "langfuse_ingestion_http_retry status=%d attempt=%d/%d delay=%.2fs",
+                    resp.status_code,
+                    attempt + 1,
+                    self._max_retries,
+                    delay,
+                )
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+
+            logger.warning(
+                "langfuse_ingestion_http_error status=%d body=%s",
+                resp.status_code,
+                resp.text[:200],
+            )
+            return 0, len(chunk)
+
+        return 0, len(chunk)
 
     def ingest_batch(
         self,
@@ -392,36 +467,9 @@ class LangfuseHTTPBackend:
 
         for idx in range(0, len(events), _DEFAULT_BATCH_SIZE):
             chunk = events[idx : idx + _DEFAULT_BATCH_SIZE]
-            try:
-                resp = httpx.post(
-                    url,
-                    auth=auth,
-                    json={"batch": chunk},
-                    timeout=self._timeout_sec,
-                    trust_env=self._trust_env,
-                )
-                if resp.status_code in {200, 201, 207}:
-                    payload = resp.json()
-                    ok_items = payload.get("successes") or []
-                    err_items = payload.get("errors") or []
-                    succeeded += len(ok_items)
-                    failed += len(err_items)
-                    if err_items:
-                        logger.warning(
-                            "langfuse_ingestion_partial_errors count=%d sample=%s",
-                            len(err_items),
-                            err_items[0],
-                        )
-                else:
-                    logger.warning(
-                        "langfuse_ingestion_http_error status=%d body=%s",
-                        resp.status_code,
-                        resp.text[:200],
-                    )
-                    failed += len(chunk)
-            except Exception as exc:
-                logger.warning("langfuse_ingestion_unreachable host=%s err=%s", self._host, exc)
-                failed += len(chunk)
+            ok_cnt, fail_cnt = self._post_chunk_with_retry(url, auth, chunk)
+            succeeded += ok_cnt
+            failed += fail_cnt
 
         return succeeded, failed
 
@@ -442,6 +490,131 @@ class LangfuseHTTPBackend:
         except Exception as exc:
             logger.warning("langfuse_fetch_trace_error trace_id=%s err=%s", trace_id, exc)
         return None
+
+
+class BoundedAsyncObservabilityBackend:
+    """Non-blocking bounded background-queue wrapper preventing latency & OOM on backend outages."""
+
+    def __init__(
+        self,
+        inner: ObservabilityBackend,
+        *,
+        max_queue_size: int = 200,
+    ) -> None:
+        self._inner = inner
+        self._queue: queue.Queue[
+            tuple[
+                list[TraceRecord],
+                list[SpanRecord],
+                list[GenerationRecord],
+                list[ScoreRecord],
+            ]
+            | None
+        ] = queue.Queue(maxsize=max(1, max_queue_size))
+        self._stats_lock = threading.Lock()
+        self._enqueued_batches = 0
+        self._dropped_batches = 0
+        self._delivered_events = 0
+        self._failed_events = 0
+        self._closed = False
+        self._worker = threading.Thread(
+            target=self._run_worker,
+            name="pr-sentinel-observability-worker",
+            daemon=True,
+        )
+        self._worker.start()
+
+    @property
+    def backend_name(self) -> str:
+        return f"async:{self._inner.backend_name}"
+
+    @property
+    def dropped_batches(self) -> int:
+        with self._stats_lock:
+            return self._dropped_batches
+
+    @property
+    def delivered_events(self) -> int:
+        with self._stats_lock:
+            return self._delivered_events
+
+    @property
+    def failed_events(self) -> int:
+        with self._stats_lock:
+            return self._failed_events
+
+    def build_trace_url(self, trace_id: str) -> str | None:
+        return self._inner.build_trace_url(trace_id)
+
+    def ingest_batch(
+        self,
+        *,
+        traces: list[TraceRecord],
+        spans: list[SpanRecord],
+        generations: list[GenerationRecord],
+        scores: list[ScoreRecord],
+    ) -> tuple[int, int]:
+        total = len(traces) + len(spans) + len(generations) + len(scores)
+        if total == 0:
+            return 0, 0
+        if self._closed:
+            with self._stats_lock:
+                self._dropped_batches += 1
+            return 0, total
+
+        try:
+            self._queue.put_nowait((list(traces), list(spans), list(generations), list(scores)))
+        except queue.Full:
+            with self._stats_lock:
+                self._dropped_batches += 1
+            logger.warning(
+                "observability_queue_full backend=%s dropped_events=%d",
+                self.backend_name,
+                total,
+            )
+            return 0, total
+
+        with self._stats_lock:
+            self._enqueued_batches += 1
+        return total, 0
+
+    def _run_worker(self) -> None:
+        while True:
+            item = self._queue.get()
+            try:
+                if item is None:
+                    return
+                traces, spans, generations, scores = item
+                ok_cnt, fail_cnt = self._inner.ingest_batch(
+                    traces=traces,
+                    spans=spans,
+                    generations=generations,
+                    scores=scores,
+                )
+                with self._stats_lock:
+                    self._delivered_events += ok_cnt
+                    self._failed_events += fail_cnt
+            except Exception as exc:
+                logger.warning("observability_worker_error err=%s", exc)
+            finally:
+                self._queue.task_done()
+
+    def drain(self, timeout_sec: float = 5.0) -> bool:
+        """Wait until all currently queued telemetry batches finish delivering (bounded timeout)."""
+        deadline = time.monotonic() + max(0.05, timeout_sec)
+        while self._queue.unfinished_tasks > 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return self._queue.unfinished_tasks == 0
+
+    def close(self, timeout_sec: float = 5.0) -> None:
+        """Drain queued telemetry and gracefully stop the background worker thread."""
+        if self._closed:
+            return
+        self._closed = True
+        self.drain(timeout_sec=timeout_sec)
+        with contextlib.suppress(queue.Full):
+            self._queue.put(None, timeout=1.0)
+        self._worker.join(timeout=max(0.5, timeout_sec))
 
 
 class ReviewTracer:
@@ -520,20 +693,28 @@ class ReviewTracer:
         *,
         status: str = "ok",
         duration_ms: float = 0.0,
+        start_time: str | None = None,
+        end_time: str | None = None,
         summary: str = "",
         tool_calls: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> SpanRecord:
-        end_dt = _utc_now()
-        start_dt = end_dt - timedelta(milliseconds=max(0.0, duration_ms))
+        if start_time and end_time:
+            resolved_start, resolved_end = start_time, end_time
+        else:
+            end_dt = _utc_now()
+            start_dt = end_dt - timedelta(milliseconds=max(0.0, duration_ms))
+            resolved_start = start_time or _utc_iso(start_dt)
+            resolved_end = end_time or _utc_iso(end_dt)
+
         level: ObservationLevel = (
             "ERROR" if status == "error" else ("WARNING" if status == "degraded" else "DEFAULT")
         )
         span = SpanRecord(
             trace_id=self.trace_id,
             name=f"node.{node_name}",
-            start_time=_utc_iso(start_dt),
-            end_time=_utc_iso(end_dt),
+            start_time=resolved_start,
+            end_time=resolved_end,
             duration_ms=round(duration_ms, 2),
             level=level,
             status_message=summary or status,
@@ -551,13 +732,21 @@ class ReviewTracer:
         server: str,
         status: str = "ok",
         duration_ms: float = 0.0,
+        start_time: str | None = None,
+        end_time: str | None = None,
         arguments: dict[str, Any] | None = None,
         output_preview: str = "",
         error: str | None = None,
         parent_span_id: str | None = None,
     ) -> SpanRecord:
-        end_dt = _utc_now()
-        start_dt = end_dt - timedelta(milliseconds=max(0.0, duration_ms))
+        if start_time and end_time:
+            resolved_start, resolved_end = start_time, end_time
+        else:
+            end_dt = _utc_now()
+            start_dt = end_dt - timedelta(milliseconds=max(0.0, duration_ms))
+            resolved_start = start_time or _utc_iso(start_dt)
+            resolved_end = end_time or _utc_iso(end_dt)
+
         level: ObservationLevel = (
             "ERROR" if status == "error" else ("WARNING" if status != "ok" else "DEFAULT")
         )
@@ -565,8 +754,8 @@ class ReviewTracer:
             trace_id=self.trace_id,
             parent_observation_id=parent_span_id,
             name=f"mcp.{server}.{tool_name}",
-            start_time=_utc_iso(start_dt),
-            end_time=_utc_iso(end_dt),
+            start_time=resolved_start,
+            end_time=resolved_end,
             duration_ms=round(duration_ms, 2),
             level=level,
             status_message=error or status,
@@ -589,12 +778,20 @@ class ReviewTracer:
         completion_tokens: int,
         total_tokens: int,
         duration_ms: float,
+        start_time: str | None = None,
+        end_time: str | None = None,
         input_preview: str | None = None,
         output_preview: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> GenerationRecord:
-        end_dt = _utc_now()
-        start_dt = end_dt - timedelta(milliseconds=max(0.0, duration_ms))
+        if start_time and end_time:
+            resolved_start, resolved_end = start_time, end_time
+        else:
+            end_dt = _utc_now()
+            start_dt = end_dt - timedelta(milliseconds=max(0.0, duration_ms))
+            resolved_start = start_time or _utc_iso(start_dt)
+            resolved_end = end_time or _utc_iso(end_dt)
+
         gen = GenerationRecord(
             trace_id=self.trace_id,
             name=f"llm.{node_name}.{task_type}",
@@ -602,8 +799,8 @@ class ReviewTracer:
             tier=tier,
             task_type=task_type,
             node_name=node_name,
-            start_time=_utc_iso(start_dt),
-            end_time=_utc_iso(end_dt),
+            start_time=resolved_start,
+            end_time=resolved_end,
             duration_ms=round(duration_ms, 2),
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
@@ -707,6 +904,8 @@ class ReviewTracer:
                 node_name,
                 status=str(getattr(item, "status", "ok")),
                 duration_ms=float(getattr(item, "duration_ms", 0.0)),
+                start_time=getattr(item, "started_at", None),
+                end_time=getattr(item, "ended_at", None),
                 summary=str(getattr(item, "summary", "")),
                 tool_calls=list(getattr(item, "tool_calls", []) or []),
             )
@@ -721,6 +920,8 @@ class ReviewTracer:
                 parent_node = str(rec.get("node") or "")
                 status = str(rec.get("status", "ok"))
                 duration_ms = float(rec.get("duration_ms", 0.0))
+                tool_start = rec.get("started_at")
+                tool_end = rec.get("ended_at")
                 arguments = (
                     rec.get("arguments") if isinstance(rec.get("arguments"), dict) else None
                 )
@@ -733,6 +934,8 @@ class ReviewTracer:
                 parent_node = str(getattr(rec, "node", ""))
                 status = str(getattr(rec, "status", "ok"))
                 duration_ms = float(getattr(rec, "duration_ms", 0.0))
+                tool_start = getattr(rec, "started_at", None)
+                tool_end = getattr(rec, "ended_at", None)
                 arguments = None
                 output_preview = ""
                 err_val = getattr(rec, "error_message", None)
@@ -743,6 +946,8 @@ class ReviewTracer:
                 server=server,
                 status=status,
                 duration_ms=duration_ms,
+                start_time=str(tool_start) if tool_start else None,
+                end_time=str(tool_end) if tool_end else None,
                 arguments=arguments,
                 output_preview=output_preview,
                 error=error,
@@ -784,15 +989,20 @@ class ReviewTracer:
 
 def build_observability_backend(
     settings: Settings | None = None,
+    *,
+    async_queue: bool = False,
+    max_queue_size: int = 200,
 ) -> ObservabilityBackend:
-    """Create `LangfuseHTTPBackend` when enabled and configured; otherwise `NoOp`."""
+    """Create `LangfuseHTTPBackend` (optionally wrapped in bounded async queue); else `NoOp`."""
     active = settings or get_settings()
     if not active.langfuse_enabled:
         return NoOpObservabilityBackend()
     backend = LangfuseHTTPBackend(settings=active)
-    if backend.is_configured:
-        return backend
-    return NoOpObservabilityBackend()
+    if not backend.is_configured:
+        return NoOpObservabilityBackend()
+    if async_queue:
+        return BoundedAsyncObservabilityBackend(backend, max_queue_size=max_queue_size)
+    return backend
 
 
 def create_review_tracer(

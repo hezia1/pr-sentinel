@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -51,6 +52,41 @@ from pr_sentinel.llm.model_router import ModelRouter
 from pr_sentinel.memory.repo_memory import RepoMemoryStore
 
 GraphEventCallback = Callable[[dict[str, Any]], Awaitable[None] | None]
+
+
+class _TimedNode:
+    """Callable wrapper stamping real wall-clock `started_at`/`ended_at` onto node traces."""
+
+    def __init__(self, node_fn: Callable[[ReviewState], Awaitable[dict[str, Any]]]) -> None:
+        self._node_fn = node_fn
+
+    async def __call__(self, state: ReviewState) -> dict[str, Any]:
+        started_at = datetime.now(tz=UTC).isoformat()
+        result = await self._node_fn(state)
+        ended_at = datetime.now(tz=UTC).isoformat()
+        trace_items = result.get("execution_trace")
+        if isinstance(trace_items, list):
+            stamped: list[Any] = []
+            for item in trace_items:
+                if isinstance(item, NodeExecutionEvent):
+                    stamped.append(
+                        item.model_copy(
+                            update={
+                                "started_at": item.started_at or started_at,
+                                "ended_at": item.ended_at or ended_at,
+                            }
+                        )
+                    )
+                else:
+                    stamped.append(item)
+            result = {**result, "execution_trace": stamped}
+        return result
+
+
+def _with_node_timestamps(
+    node_fn: Callable[[ReviewState], Awaitable[dict[str, Any]]],
+) -> _TimedNode:
+    return _TimedNode(node_fn)
 
 
 def build_review_graph(
@@ -102,43 +138,58 @@ def build_review_graph(
 
     builder.add_node(
         "triage_planner",
-        partial(
-            triage_planner_node,
-            llm=triage_llm,
-            harness=active_harness,
-            memory_store=memory_store,
+        _with_node_timestamps(
+            partial(
+                triage_planner_node,
+                llm=triage_llm,
+                harness=active_harness,
+                memory_store=memory_store,
+            )
         ),
     )
     builder.add_node(
         "impact_analyzer",
-        partial(
-            impact_analyzer_node,
-            mcp_manager=mcp_manager,
-            llm=impact_llm,
-            harness=active_harness,
+        _with_node_timestamps(
+            partial(
+                impact_analyzer_node,
+                mcp_manager=mcp_manager,
+                llm=impact_llm,
+                harness=active_harness,
+            )
         ),
     )
     builder.add_node(
         "git_archaeologist",
-        partial(git_archaeologist_node, mcp_manager=mcp_manager),
+        _with_node_timestamps(
+            partial(git_archaeologist_node, mcp_manager=mcp_manager)
+        ),
     )
-    builder.add_node("evidence_aggregator", evidence_aggregator_node)
+    builder.add_node("evidence_aggregator", _with_node_timestamps(evidence_aggregator_node))
     builder.add_node(
         "sandbox_verifier",
-        partial(sandbox_verifier_node, mcp_manager=mcp_manager),
+        _with_node_timestamps(
+            partial(sandbox_verifier_node, mcp_manager=mcp_manager)
+        ),
     )
     builder.add_node(
         "skeptic_reviewer",
-        partial(skeptic_reviewer_node, llm=skeptic_llm, harness=active_harness),
+        _with_node_timestamps(
+            partial(skeptic_reviewer_node, llm=skeptic_llm, harness=active_harness)
+        ),
     )
-    builder.add_node("hitl_gate", partial(hitl_gate_node, memory_store=memory_store))
+    builder.add_node(
+        "hitl_gate",
+        _with_node_timestamps(partial(hitl_gate_node, memory_store=memory_store)),
+    )
     builder.add_node(
         "report_generator",
-        partial(
-            report_generator_node,
-            llm=report_llm,
-            harness=active_harness,
-            model_router=model_router,
+        _with_node_timestamps(
+            partial(
+                report_generator_node,
+                llm=report_llm,
+                harness=active_harness,
+                model_router=model_router,
+            )
         ),
     )
 

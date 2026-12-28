@@ -45,6 +45,8 @@ async def invoke_mcp_tool(
             server_name=result.server_name,
             status=result.status,
             duration_ms=result.duration_ms,
+            started_at=result.started_at,
+            ended_at=result.ended_at,
             is_degraded=result.is_degraded,
             error_message=result.error_message,
         )

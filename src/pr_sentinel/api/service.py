@@ -173,7 +173,7 @@ class ReviewGatewayService:
         self._observability_backend: ObservabilityBackend = (
             observability_backend
             if observability_backend is not None
-            else build_observability_backend(self._settings)
+            else build_observability_backend(self._settings, async_queue=True)
         )
         self._checkpointer = checkpointer
         self._checkpointer_backend: CheckpointerBackend = checkpointer_backend
@@ -841,6 +841,9 @@ class ReviewGatewayService:
             task.cancel()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
+        close_obs = getattr(self._observability_backend, "close", None)
+        if callable(close_obs):
+            await asyncio.to_thread(close_obs)
         close_fn = getattr(self._cache, "close", None)
         if callable(close_fn):
             close_fn()

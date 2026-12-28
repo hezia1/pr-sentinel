@@ -11,6 +11,7 @@ import time
 from collections.abc import Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from mcp import ClientSession, StdioServerParameters
@@ -84,6 +85,8 @@ class MCPToolCallResult(BaseModel):
     raw_text: str = ""
     error_message: str | None = None
     duration_ms: float = Field(default=0.0, ge=0.0)
+    started_at: str | None = None
+    ended_at: str | None = None
     is_degraded: bool = False
 
 
@@ -368,6 +371,7 @@ class MCPClientManager:
     ) -> MCPToolCallResult:
         """Invoke a discovered MCP tool with timeout enforcement and graceful degradation."""
         start = time.perf_counter()
+        started_at = datetime.now(tz=UTC).isoformat()
         discovered = self._tools.get(tool_name)
         if discovered is None:
             # Check if a degraded server might have owned this tool
@@ -382,6 +386,8 @@ class MCPClientManager:
                 status="degraded" if self.degraded_servers else "tool_error",
                 error_message=f"Tool '{tool_name}' is not available.{degraded_hint}",
                 duration_ms=round((time.perf_counter() - start) * 1000, 2),
+                started_at=started_at,
+                ended_at=datetime.now(tz=UTC).isoformat(),
                 is_degraded=bool(self.degraded_servers),
             )
 
@@ -400,6 +406,8 @@ class MCPClientManager:
                 status="degraded",
                 error_message=reason,
                 duration_ms=round((time.perf_counter() - start) * 1000, 2),
+                started_at=started_at,
+                ended_at=datetime.now(tz=UTC).isoformat(),
                 is_degraded=True,
             )
 
@@ -423,6 +431,8 @@ class MCPClientManager:
                     f"timed out after {effective_timeout}s."
                 ),
                 duration_ms=elapsed_ms,
+                started_at=started_at,
+                ended_at=datetime.now(tz=UTC).isoformat(),
                 is_degraded=False,
             )
         except Exception as exc:
@@ -438,10 +448,13 @@ class MCPClientManager:
                 status="degraded",
                 error_message=reason,
                 duration_ms=elapsed_ms,
+                started_at=started_at,
+                ended_at=datetime.now(tz=UTC).isoformat(),
                 is_degraded=True,
             )
 
         elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
+        ended_at = datetime.now(tz=UTC).isoformat()
         payload, raw_text = _extract_mcp_payload(mcp_result)
 
         if mcp_result.isError:
@@ -454,6 +467,8 @@ class MCPClientManager:
                 raw_text=raw_text,
                 error_message=error_msg,
                 duration_ms=elapsed_ms,
+                started_at=started_at,
+                ended_at=ended_at,
                 is_degraded=False,
             )
 
@@ -464,5 +479,7 @@ class MCPClientManager:
             content=payload,
             raw_text=raw_text,
             duration_ms=elapsed_ms,
+            started_at=started_at,
+            ended_at=ended_at,
             is_degraded=False,
         )
