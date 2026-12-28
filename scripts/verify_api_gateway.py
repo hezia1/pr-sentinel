@@ -113,6 +113,7 @@ async def _run_demo() -> int:
         checkpointer_backend="memory",
     )
     created_cache_key = ""
+    created_review_ids: list[str] = []
 
     try:
         with tempfile.TemporaryDirectory(prefix="pr_sentinel_m12_") as tmp_dir:
@@ -145,6 +146,7 @@ async def _run_demo() -> int:
                 task1 = submit_resp.json()
                 review_id = task1["review_id"]
                 created_cache_key = task1["cache_key"]
+                created_review_ids.append(review_id)
 
                 raw_lines: list[str] = []
                 async with client.stream("GET", f"/api/v1/reviews/{review_id}/stream") as stream:
@@ -171,6 +173,7 @@ async def _run_demo() -> int:
                 second_elapsed_ms = round((time.perf_counter() - t1) * 1000, 1)
                 assert cached_resp.status_code == 200, cached_resp.text
                 task2 = cached_resp.json()
+                created_review_ids.append(task2["review_id"])
 
                 # 3. Error handling verification (404 & 422)
                 missing_resp = await client.get("/api/v1/reviews/rev-nonexistent")
@@ -211,6 +214,9 @@ async def _run_demo() -> int:
     finally:
         if created_cache_key:
             redis_cache.delete_cached_report(created_cache_key)
+        for rid in created_review_ids:
+            redis_cache.delete_task_record(rid)
+            redis_cache.delete_stream(rid)
         await app.state.gateway_service.shutdown()
         redis_cache.close()
 

@@ -1,17 +1,18 @@
-"""Async review orchestrator with Redis cache/locks, SSE fan-out, HITL & memory ops (M12)."""
+"""Async review orchestrator with shared Redis task store, Redis Streams SSE, auth & rate limit."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from pydantic import BaseModel
 
 from pr_sentinel.agent.checkpointer import CheckpointerBackend
 from pr_sentinel.agent.graph import get_review_history, resume_pr_review, start_pr_review
@@ -37,6 +38,9 @@ from pr_sentinel.config import Settings, get_settings
 from pr_sentinel.infra.redis_cache import (
     DEFAULT_CACHE_TTL_SEC,
     DEFAULT_LOCK_TTL_SEC,
+    DEFAULT_STREAM_TTL_SEC,
+    DEFAULT_TASK_TTL_SEC,
+    RateLimitResult,
     ReviewCacheBackend,
     build_review_cache,
     build_review_cache_key,
@@ -56,9 +60,11 @@ from pr_sentinel.memory.repo_memory import (
 
 logger = logging.getLogger(__name__)
 
-_TERMINAL_STATUSES: frozenset[ReviewTaskStatus] = frozenset({"completed", "failed"})
 _STREAM_STOP_STATUSES: frozenset[ReviewTaskStatus] = frozenset(
     {"interrupted", "completed", "failed"}
+)
+_STREAM_STOP_EVENTS: frozenset[str] = frozenset(
+    {"hitl_required", "review_completed", "review_failed"}
 )
 
 
@@ -74,8 +80,9 @@ class ReviewConflictError(RuntimeError):
     """Raised when an operation conflicts with the current review task state."""
 
 
-@dataclass
-class _ReviewTaskEntry:
+class _StoredReviewTask(BaseModel):
+    """Serializable review metadata stored in Redis (or in-memory backend) for multi-worker use."""
+
     review_id: str
     repo_full_name: str
     pr_title: str
@@ -90,11 +97,10 @@ class _ReviewTaskEntry:
     cache_hit: bool = False
     deduplicated: bool = False
     checkpoint_id: str | None = None
+    events_count: int = 0
     interrupt_payload: HITLInterruptPayload | None = None
     report: ReviewReport | None = None
     error: str | None = None
-    events: list[SSEEventRecord] = field(default_factory=list)
-    subscribers: set[asyncio.Queue[SSEEventRecord | None]] = field(default_factory=set)
 
     def to_response(self, *, deduplicated_override: bool | None = None) -> ReviewTaskResponse:
         return ReviewTaskResponse(
@@ -116,7 +122,7 @@ class _ReviewTaskEntry:
             report_url=f"/api/v1/reviews/{self.review_id}/report",
             created_at=self.created_at,
             updated_at=self.updated_at,
-            events_count=len(self.events),
+            events_count=self.events_count,
             interrupt_payload=self.interrupt_payload,
             report=self.report,
             error=self.error,
@@ -124,7 +130,7 @@ class _ReviewTaskEntry:
 
 
 class ReviewGatewayService:
-    """Central FastAPI gateway service coordinating Redis governance, SSE, HITL, and memory."""
+    """Stateless-friendly FastAPI gateway backed by Redis shared tasks, Streams, locks & limits."""
 
     def __init__(
         self,
@@ -140,8 +146,13 @@ class ReviewGatewayService:
         model_router: ModelRouter | None = None,
         cache_ttl_sec: int = DEFAULT_CACHE_TTL_SEC,
         lock_ttl_sec: int = DEFAULT_LOCK_TTL_SEC,
+        task_ttl_sec: int = DEFAULT_TASK_TTL_SEC,
+        stream_ttl_sec: int = DEFAULT_STREAM_TTL_SEC,
         max_concurrent_reviews: int = 3,
         sse_heartbeat_sec: float = 15.0,
+        api_auth_key: str | None = None,
+        rate_limit_requests: int | None = None,
+        rate_limit_window_sec: int | None = None,
     ) -> None:
         self._settings = settings or get_settings()
         self._cache: ReviewCacheBackend = (
@@ -160,10 +171,26 @@ class ReviewGatewayService:
         self._model_router = model_router
         self._cache_ttl_sec = cache_ttl_sec
         self._lock_ttl_sec = lock_ttl_sec
+        self._task_ttl_sec = task_ttl_sec
+        self._stream_ttl_sec = stream_ttl_sec
         self._semaphore = asyncio.Semaphore(max(1, max_concurrent_reviews))
         self._sse_heartbeat_sec = sse_heartbeat_sec
+        self._api_auth_key = (
+            api_auth_key.strip()
+            if api_auth_key is not None
+            else self._settings.api_auth_key.get_secret_value().strip()
+        )
+        self._rate_limit_requests = (
+            rate_limit_requests
+            if rate_limit_requests is not None
+            else self._settings.api_rate_limit_requests
+        )
+        self._rate_limit_window_sec = (
+            rate_limit_window_sec
+            if rate_limit_window_sec is not None
+            else self._settings.api_rate_limit_window_sec
+        )
 
-        self._tasks: dict[str, _ReviewTaskEntry] = {}
         self._bg_tasks: set[asyncio.Task[None]] = set()
 
     def _init_default_memory_store(self) -> RepoMemoryStore:
@@ -182,11 +209,75 @@ class ReviewGatewayService:
     def memory_store(self) -> RepoMemoryStore:
         return self._memory_store
 
+    @property
+    def api_auth_key(self) -> str:
+        return self._api_auth_key
+
+    def _save_task_sync(self, task: _StoredReviewTask, *, score: float | None = None) -> None:
+        self._cache.save_task_record(
+            task.review_id,
+            task.model_dump_json(),
+            score=score,
+            ttl_sec=self._task_ttl_sec,
+        )
+
+    def _load_task_sync(self, review_id: str) -> _StoredReviewTask | None:
+        raw = self._cache.load_task_record(review_id)
+        if not raw:
+            return None
+        try:
+            return _StoredReviewTask.model_validate_json(raw)
+        except Exception as exc:
+            logger.warning("corrupt_task_record review_id=%s err=%s", review_id, exc)
+            return None
+
+    async def _save_task(self, task: _StoredReviewTask, *, score: float | None = None) -> None:
+        await asyncio.to_thread(self._save_task_sync, task, score=score)
+
+    async def _load_task(self, review_id: str) -> _StoredReviewTask | None:
+        return await asyncio.to_thread(self._load_task_sync, review_id)
+
+    async def _publish_event(
+        self,
+        task: _StoredReviewTask,
+        event_name: str,
+        data: dict[str, Any],
+    ) -> SSEEventRecord:
+        now_iso = _utc_now_iso()
+
+        def _append_sync() -> int:
+            seq = self._cache.next_stream_seq(
+                task.review_id,
+                ttl_sec=self._stream_ttl_sec,
+            )
+            self._cache.append_stream_event(
+                task.review_id,
+                seq=seq,
+                event=event_name,
+                timestamp=now_iso,
+                data=data,
+                ttl_sec=self._stream_ttl_sec,
+            )
+            return seq
+
+        seq = await asyncio.to_thread(_append_sync)
+        task.events_count = max(task.events_count, seq)
+        task.updated_at = now_iso
+        await self._save_task(task)
+        return SSEEventRecord(seq=seq, event=event_name, timestamp=now_iso, data=data)
+
+    async def check_rate_limit(self, scope: str, client_id: str) -> RateLimitResult:
+        """Apply distributed sliding-window rate limit for a client identity."""
+        return await asyncio.to_thread(
+            self._cache.check_rate_limit,
+            scope,
+            client_id,
+            limit=self._rate_limit_requests,
+            window_sec=self._rate_limit_window_sec,
+        )
+
     def health(self) -> HealthResponse:
         cache_ok = self._cache.ping()
-        active_count = sum(
-            1 for entry in self._tasks.values() if entry.status in {"queued", "running"}
-        )
         return HealthResponse(
             status="ok" if cache_ok else "degraded",
             cache_backend=self._cache.backend_name,
@@ -194,30 +285,8 @@ class ReviewGatewayService:
             checkpointer_backend=(
                 "custom" if self._checkpointer is not None else self._checkpointer_backend
             ),
-            active_reviews=active_count,
+            active_reviews=len(self._bg_tasks),
         )
-
-    def _publish_event(
-        self,
-        entry: _ReviewTaskEntry,
-        event_name: str,
-        data: dict[str, Any],
-    ) -> SSEEventRecord:
-        record = SSEEventRecord(
-            seq=len(entry.events) + 1,
-            event=event_name,
-            timestamp=_utc_now_iso(),
-            data=data,
-        )
-        entry.events.append(record)
-        entry.updated_at = record.timestamp
-        for queue in list(entry.subscribers):
-            queue.put_nowait(record)
-        return record
-
-    def _close_subscribers(self, entry: _ReviewTaskEntry) -> None:
-        for queue in list(entry.subscribers):
-            queue.put_nowait(None)
 
     def _load_diff_bundle_sync(self, req: CreateReviewRequest) -> PRDiffBundle:
         if req.source == "local_git":
@@ -282,7 +351,7 @@ class ReviewGatewayService:
             if cached_report is not None:
                 review_id = f"rev-{uuid.uuid4().hex[:12]}"
                 now_iso = _utc_now_iso()
-                entry = _ReviewTaskEntry(
+                stored = _StoredReviewTask(
                     review_id=review_id,
                     repo_full_name=meta.repo_full_name,
                     pr_title=meta.title,
@@ -297,9 +366,9 @@ class ReviewGatewayService:
                     cache_hit=True,
                     report=cached_report,
                 )
-                self._tasks[review_id] = entry
-                self._publish_event(
-                    entry,
+                await self._save_task(stored, score=time.time())
+                await self._publish_event(
+                    stored,
                     "cache_hit",
                     {
                         "review_id": review_id,
@@ -308,8 +377,8 @@ class ReviewGatewayService:
                         "findings_count": len(cached_report.findings),
                     },
                 )
-                self._publish_event(
-                    entry,
+                await self._publish_event(
+                    stored,
                     "review_completed",
                     {
                         "review_id": review_id,
@@ -318,9 +387,9 @@ class ReviewGatewayService:
                         "findings_count": len(cached_report.findings),
                     },
                 )
-                return entry.to_response()
+                return stored.to_response()
 
-        # 2. Redis distributed task lock (single-flight coalescing for duplicate in-flight commits)
+        # 2. Redis distributed task lock (cross-worker single-flight coalescing)
         review_id = f"rev-{uuid.uuid4().hex[:12]}"
         lock_acquired = await asyncio.to_thread(
             self._cache.acquire_task_lock,
@@ -330,15 +399,17 @@ class ReviewGatewayService:
         )
         if not lock_acquired:
             existing_owner = await asyncio.to_thread(self._cache.get_lock_owner, lock_key)
-            if existing_owner and existing_owner in self._tasks:
-                return self._tasks[existing_owner].to_response(deduplicated_override=True)
+            if existing_owner:
+                existing_task = await self._load_task(existing_owner)
+                if existing_task is not None:
+                    return existing_task.to_response(deduplicated_override=True)
             raise ReviewConflictError(
                 f"Another worker is currently reviewing this commit "
                 f"(lock_key='{lock_key}', owner='{existing_owner or 'unknown'}')."
             )
 
         now_iso = _utc_now_iso()
-        entry = _ReviewTaskEntry(
+        stored = _StoredReviewTask(
             review_id=review_id,
             repo_full_name=meta.repo_full_name,
             pr_title=meta.title,
@@ -351,9 +422,9 @@ class ReviewGatewayService:
             updated_at=now_iso,
             use_llm=req.use_llm,
         )
-        self._tasks[review_id] = entry
-        self._publish_event(
-            entry,
+        await self._save_task(stored, score=time.time())
+        await self._publish_event(
+            stored,
             "review_queued",
             {
                 "review_id": review_id,
@@ -364,29 +435,29 @@ class ReviewGatewayService:
             },
         )
 
-        task = asyncio.create_task(
-            self._execute_review_task(entry, bundle, req),
+        bg_task = asyncio.create_task(
+            self._execute_review_task(stored, bundle, req),
             name=f"pr-sentinel-review-{review_id}",
         )
-        self._bg_tasks.add(task)
-        task.add_done_callback(self._bg_tasks.discard)
-        return entry.to_response()
+        self._bg_tasks.add(bg_task)
+        bg_task.add_done_callback(self._bg_tasks.discard)
+        return stored.to_response()
 
     async def _execute_review_task(
         self,
-        entry: _ReviewTaskEntry,
+        stored: _StoredReviewTask,
         bundle: PRDiffBundle,
         req: CreateReviewRequest,
     ) -> None:
         try:
             async with self._semaphore:
-                entry.status = "running"
-                self._publish_event(
-                    entry,
+                stored.status = "running"
+                await self._publish_event(
+                    stored,
                     "review_started",
                     {
-                        "review_id": entry.review_id,
-                        "repo_full_name": entry.repo_full_name,
+                        "review_id": stored.review_id,
+                        "repo_full_name": stored.repo_full_name,
                         "enable_sandbox": req.enable_sandbox,
                         "enable_hitl": req.enable_hitl,
                     },
@@ -394,13 +465,16 @@ class ReviewGatewayService:
 
                 async def _on_graph_event(payload: dict[str, Any]) -> None:
                     ev_name = str(payload.get("event", "node_completed"))
+                    # Defer `hitl_required` until `_apply_run_result` persists `status=interrupted`
+                    if ev_name == "hitl_required":
+                        return
                     ev_data = payload.get("data")
                     data_dict = ev_data if isinstance(ev_data, dict) else {"value": ev_data}
-                    self._publish_event(entry, ev_name, data_dict)
+                    await self._publish_event(stored, ev_name, data_dict)
 
                 result: ReviewRunResult = await start_pr_review(
                     bundle,
-                    thread_id=entry.review_id,
+                    thread_id=stored.review_id,
                     mcp_manager=self._mcp_manager,
                     server_configs=self._server_configs,
                     llm=self._llm,
@@ -417,62 +491,63 @@ class ReviewGatewayService:
                     max_iterations=req.max_iterations,
                     on_event=_on_graph_event,
                 )
-                await self._apply_run_result(entry, result)
+                await self._apply_run_result(stored, result)
         except Exception as exc:
-            logger.exception("review_task_failed review_id=%s", entry.review_id)
-            entry.status = "failed"
-            entry.error = str(exc)
-            self._publish_event(
-                entry,
+            logger.exception("review_task_failed review_id=%s", stored.review_id)
+            stored.status = "failed"
+            stored.error = str(exc)
+            await self._save_task(stored)
+            await self._publish_event(
+                stored,
                 "review_failed",
-                {"review_id": entry.review_id, "error": str(exc)},
+                {"review_id": stored.review_id, "error": str(exc)},
             )
-            self._close_subscribers(entry)
         finally:
             await asyncio.to_thread(
                 self._cache.release_task_lock,
-                entry.lock_key,
-                entry.review_id,
+                stored.lock_key,
+                stored.review_id,
             )
 
     async def _apply_run_result(
         self,
-        entry: _ReviewTaskEntry,
+        stored: _StoredReviewTask,
         result: ReviewRunResult,
     ) -> None:
-        entry.checkpoint_id = result.checkpoint_id
+        stored.checkpoint_id = result.checkpoint_id
         if result.status == "interrupted":
-            entry.status = "interrupted"
-            entry.interrupt_payload = result.interrupt_payload
-            # Ensure at least one hitl_required event exists in the stream
-            if not any(e.event == "hitl_required" for e in entry.events[-3:]):
-                self._publish_event(
-                    entry,
-                    "hitl_required",
-                    (
-                        result.interrupt_payload.model_dump()
-                        if result.interrupt_payload is not None
-                        else {"review_id": entry.review_id}
-                    ),
-                )
-            self._close_subscribers(entry)
+            stored.status = "interrupted"
+            stored.interrupt_payload = result.interrupt_payload
+            # Persist interrupted state BEFORE publishing `hitl_required` (strict happens-before)
+            await self._save_task(stored)
+            await self._publish_event(
+                stored,
+                "hitl_required",
+                (
+                    result.interrupt_payload.model_dump()
+                    if result.interrupt_payload is not None
+                    else {"review_id": stored.review_id}
+                ),
+            )
             return
 
-        entry.status = "completed"
-        entry.interrupt_payload = None
-        entry.report = result.report
+        stored.status = "completed"
+        stored.interrupt_payload = None
+        stored.report = result.report
         if result.report is not None:
             await asyncio.to_thread(
                 self._cache.set_cached_report,
-                entry.cache_key,
+                stored.cache_key,
                 result.report,
                 ttl_sec=self._cache_ttl_sec,
             )
-        self._publish_event(
-            entry,
+        # Persist completed state & report BEFORE publishing `review_completed`
+        await self._save_task(stored)
+        await self._publish_event(
+            stored,
             "review_completed",
             {
-                "review_id": entry.review_id,
+                "review_id": stored.review_id,
                 "cache_hit": False,
                 "overall_risk": result.report.overall_risk if result.report else "low",
                 "findings_count": len(result.report.findings) if result.report else 0,
@@ -481,20 +556,19 @@ class ReviewGatewayService:
                 ),
             },
         )
-        self._close_subscribers(entry)
 
     async def submit_hitl_decision(
         self,
         review_id: str,
         req: HITLDecisionRequest,
     ) -> ReviewTaskResponse:
-        """Resume a suspended HITL review asynchronously and stream subsequent node updates."""
-        entry = self._tasks.get(review_id)
-        if entry is None:
+        """Resume a suspended HITL review from any worker using shared Redis + PG checkpoint."""
+        stored = await self._load_task(review_id)
+        if stored is None:
             raise ReviewNotFoundError(f"Review '{review_id}' not found.")
-        if entry.status != "interrupted":
+        if stored.status != "interrupted":
             raise ReviewConflictError(
-                f"Review '{review_id}' is in status '{entry.status}', not 'interrupted'."
+                f"Review '{review_id}' is in status '{stored.status}', not 'interrupted'."
             )
 
         decision = HumanDecision(
@@ -505,9 +579,9 @@ class ReviewGatewayService:
             target_symbols=req.target_symbols,
             false_positive_finding_ids=req.false_positive_finding_ids,
         )
-        entry.status = "running"
-        self._publish_event(
-            entry,
+        stored.status = "running"
+        await self._publish_event(
+            stored,
             "hitl_resumed",
             {
                 "review_id": review_id,
@@ -517,29 +591,32 @@ class ReviewGatewayService:
             },
         )
 
-        task = asyncio.create_task(
-            self._execute_resume_task(entry, decision),
+        bg_task = asyncio.create_task(
+            self._execute_resume_task(stored, decision),
             name=f"pr-sentinel-resume-{review_id}",
         )
-        self._bg_tasks.add(task)
-        task.add_done_callback(self._bg_tasks.discard)
-        return entry.to_response()
+        self._bg_tasks.add(bg_task)
+        bg_task.add_done_callback(self._bg_tasks.discard)
+        return stored.to_response()
 
     async def _execute_resume_task(
         self,
-        entry: _ReviewTaskEntry,
+        stored: _StoredReviewTask,
         decision: HumanDecision,
     ) -> None:
         try:
             async with self._semaphore:
                 async def _on_graph_event(payload: dict[str, Any]) -> None:
                     ev_name = str(payload.get("event", "node_completed"))
+                    # Defer `hitl_required` until `_apply_run_result` persists `status=interrupted`
+                    if ev_name == "hitl_required":
+                        return
                     ev_data = payload.get("data")
                     data_dict = ev_data if isinstance(ev_data, dict) else {"value": ev_data}
-                    self._publish_event(entry, ev_name, data_dict)
+                    await self._publish_event(stored, ev_name, data_dict)
 
                 result = await resume_pr_review(
-                    entry.review_id,
+                    stored.review_id,
                     decision,
                     mcp_manager=self._mcp_manager,
                     server_configs=self._server_configs,
@@ -549,44 +626,46 @@ class ReviewGatewayService:
                     checkpointer=self._checkpointer,
                     checkpointer_backend=self._checkpointer_backend,
                     postgres_dsn=self._settings.postgres_dsn,
-                    use_llm=entry.use_llm,
+                    use_llm=stored.use_llm,
                     on_event=_on_graph_event,
                 )
-                await self._apply_run_result(entry, result)
+                await self._apply_run_result(stored, result)
         except Exception as exc:
-            logger.exception("review_resume_failed review_id=%s", entry.review_id)
-            entry.status = "failed"
-            entry.error = str(exc)
-            self._publish_event(
-                entry,
+            logger.exception("review_resume_failed review_id=%s", stored.review_id)
+            stored.status = "failed"
+            stored.error = str(exc)
+            await self._save_task(stored)
+            await self._publish_event(
+                stored,
                 "review_failed",
-                {"review_id": entry.review_id, "error": str(exc)},
+                {"review_id": stored.review_id, "error": str(exc)},
             )
-            self._close_subscribers(entry)
 
-    def get_review(self, review_id: str) -> ReviewTaskResponse:
-        entry = self._tasks.get(review_id)
-        if entry is None:
+    async def get_review(self, review_id: str) -> ReviewTaskResponse:
+        stored = await self._load_task(review_id)
+        if stored is None:
             raise ReviewNotFoundError(f"Review '{review_id}' not found.")
-        return entry.to_response()
+        return stored.to_response()
 
-    def list_reviews(self, *, limit: int = 50) -> list[ReviewTaskResponse]:
-        ordered = sorted(
-            self._tasks.values(),
-            key=lambda e: e.created_at,
-            reverse=True,
-        )
-        return [item.to_response() for item in ordered[: max(1, limit)]]
+    async def list_reviews(self, *, limit: int = 50) -> list[ReviewTaskResponse]:
+        raw_items = await asyncio.to_thread(self._cache.list_task_records, limit=limit)
+        responses: list[ReviewTaskResponse] = []
+        for raw in raw_items:
+            try:
+                responses.append(_StoredReviewTask.model_validate_json(raw).to_response())
+            except Exception:
+                continue
+        return responses
 
-    def get_report(self, review_id: str) -> ReviewReport:
-        entry = self._tasks.get(review_id)
-        if entry is None:
+    async def get_report(self, review_id: str) -> ReviewReport:
+        stored = await self._load_task(review_id)
+        if stored is None:
             raise ReviewNotFoundError(f"Review '{review_id}' not found.")
-        if entry.report is None:
+        if stored.report is None:
             raise ReviewConflictError(
-                f"Report for review '{review_id}' is not ready (status='{entry.status}')."
+                f"Report for review '{review_id}' is not ready (status='{stored.status}')."
             )
-        return entry.report
+        return stored.report
 
     async def get_history(
         self,
@@ -594,7 +673,8 @@ class ReviewGatewayService:
         *,
         limit: int = 20,
     ) -> list[CheckpointSnapshotSummary]:
-        if review_id not in self._tasks:
+        stored = await self._load_task(review_id)
+        if stored is None:
             raise ReviewNotFoundError(f"Review '{review_id}' not found.")
         return await get_review_history(
             review_id,
@@ -610,48 +690,95 @@ class ReviewGatewayService:
         *,
         last_event_id: int = 0,
     ) -> AsyncIterator[SSEEventRecord | None]:
-        """Yield missed events (`seq > last_event_id`) then live events until stop/terminal.
+        """Stream events from shared Redis Streams (`XRANGE` replay + `XREAD` live tail).
 
-        Yields `None` when a heartbeat timeout elapses so the SSE route can send `: keepalive`.
+        Works across multiple FastAPI workers and after restarts. Yields `None` on heartbeat
+        interval so the SSE route emits `: heartbeat`.
         """
-        entry = self._tasks.get(review_id)
-        if entry is None:
+        stored = await self._load_task(review_id)
+        if stored is None:
             raise ReviewNotFoundError(f"Review '{review_id}' not found.")
 
-        queue: asyncio.Queue[SSEEventRecord | None] = asyncio.Queue()
-        entry.subscribers.add(queue)
         sent_seq = max(0, last_event_id)
-        try:
-            # 1. Replay buffered events missed prior to subscription / reconnect
-            for past in list(entry.events):
-                if past.seq > sent_seq:
-                    sent_seq = past.seq
-                    yield past
+        cursor_stream_id = "0-0"
 
-            if entry.status in _STREAM_STOP_STATUSES:
-                return
-
-            # 2. Stream live events as LangGraph nodes complete
-            while True:
-                try:
-                    item = await asyncio.wait_for(queue.get(), timeout=self._sse_heartbeat_sec)
-                except TimeoutError:
-                    yield None
-                    continue
-
-                if item is None:
-                    # Drain any remaining buffered events before closing
-                    for tail in list(entry.events):
-                        if tail.seq > sent_seq:
-                            sent_seq = tail.seq
-                            yield tail
+        # 1. Replay buffered events from Redis Stream (handles late join & Last-Event-ID reconnect)
+        initial_entries = await asyncio.to_thread(
+            self._cache.read_stream_events,
+            review_id,
+            after_stream_id="0-0",
+            after_seq=sent_seq,
+            block_ms=0,
+        )
+        for item in initial_entries:
+            cursor_stream_id = item.stream_id
+            if item.seq > sent_seq:
+                sent_seq = item.seq
+                yield SSEEventRecord(
+                    seq=item.seq,
+                    event=item.event,
+                    timestamp=item.timestamp,
+                    data=item.data,
+                )
+                if item.event in _STREAM_STOP_EVENTS:
                     return
 
-                if item.seq > sent_seq:
-                    sent_seq = item.seq
-                    yield item
-        finally:
-            entry.subscribers.discard(queue)
+        latest = await self._load_task(review_id)
+        if latest is None or latest.status in _STREAM_STOP_STATUSES:
+            return
+
+        # 2. Live tail via Redis Stream blocking reads with periodic heartbeat
+        poll_block_ms = 500 if self._cache.backend_name == "redis" else 150
+        last_activity = time.monotonic()
+
+        while True:
+            batch = await asyncio.to_thread(
+                self._cache.read_stream_events,
+                review_id,
+                after_stream_id=cursor_stream_id,
+                after_seq=sent_seq,
+                block_ms=poll_block_ms,
+            )
+            if batch:
+                last_activity = time.monotonic()
+                for item in batch:
+                    cursor_stream_id = item.stream_id
+                    if item.seq > sent_seq:
+                        sent_seq = item.seq
+                        yield SSEEventRecord(
+                            seq=item.seq,
+                            event=item.event,
+                            timestamp=item.timestamp,
+                            data=item.data,
+                        )
+                        if item.event in _STREAM_STOP_EVENTS:
+                            return
+                continue
+
+            # Check whether the task reached a terminal/stop state on another worker
+            refreshed = await self._load_task(review_id)
+            if refreshed is None or refreshed.status in _STREAM_STOP_STATUSES:
+                tail = await asyncio.to_thread(
+                    self._cache.read_stream_events,
+                    review_id,
+                    after_stream_id=cursor_stream_id,
+                    after_seq=sent_seq,
+                    block_ms=0,
+                )
+                for item in tail:
+                    if item.seq > sent_seq:
+                        sent_seq = item.seq
+                        yield SSEEventRecord(
+                            seq=item.seq,
+                            event=item.event,
+                            timestamp=item.timestamp,
+                            data=item.data,
+                        )
+                return
+
+            if time.monotonic() - last_activity >= self._sse_heartbeat_sec:
+                last_activity = time.monotonic()
+                yield None
 
     async def create_memory(self, req: MemoryCreateRequest) -> MemoryEntry:
         expires_at = (

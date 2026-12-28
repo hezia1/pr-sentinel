@@ -43,6 +43,9 @@ def create_app(
     lock_ttl_sec: int = DEFAULT_LOCK_TTL_SEC,
     max_concurrent_reviews: int = 3,
     sse_heartbeat_sec: float = 15.0,
+    api_auth_key: str | None = None,
+    rate_limit_requests: int | None = None,
+    rate_limit_window_sec: int | None = None,
 ) -> FastAPI:
     """Build a configured PR-Sentinel FastAPI application with DI-friendly gateway service."""
     active_settings = settings or get_settings()
@@ -60,6 +63,9 @@ def create_app(
         lock_ttl_sec=lock_ttl_sec,
         max_concurrent_reviews=max_concurrent_reviews,
         sse_heartbeat_sec=sse_heartbeat_sec,
+        api_auth_key=api_auth_key,
+        rate_limit_requests=rate_limit_requests,
+        rate_limit_window_sec=rate_limit_window_sec,
     )
 
     @asynccontextmanager

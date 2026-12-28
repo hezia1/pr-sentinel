@@ -62,6 +62,11 @@ class Settings(BaseSettings):
     # --- GitHub Integration ---
     github_token: SecretStr = Field(default=SecretStr(""))
 
+    # --- FastAPI Gateway Auth & Rate Limiting (M12) ---
+    api_auth_key: SecretStr = Field(default=SecretStr(""))
+    api_rate_limit_requests: int = Field(default=30, ge=1, le=10_000)
+    api_rate_limit_window_sec: int = Field(default=60, ge=1, le=3600)
+
     # --- Docker Sandbox & Agent Harness Guardrails ---
     sandbox_image: str = "pr-sentinel-sandbox:py312"
     sandbox_timeout_sec: int = Field(default=60, ge=1, le=600)

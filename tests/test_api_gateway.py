@@ -378,13 +378,15 @@ async def test_memory_routes_and_gateway_error_responses() -> None:
 
 @pytest.mark.integration
 def test_live_redis_cache_and_lua_distributed_lock() -> None:
-    """Live Redis test verifying JSON report caching, TTL, SET NX EX, and Lua owner-safe unlock."""
+    """Live Redis test: report cache, Lua lock, shared task store, Streams & sliding rate limit."""
     cache = RedisReviewCache()
     assert cache.ping() is True
 
     nonce = uuid.uuid4().hex[:10]
     cache_key = build_review_cache_key(f"test/{nonce}", "base1", "head1", {"sandbox": False})
     lock_key = build_review_lock_key(f"test/{nonce}", "base1", "head1", {"sandbox": False})
+    review_id = f"rev-live-{nonce}"
+    rl_client = f"client-{nonce}"
 
     try:
         # 1. Report round-trip in live Redis
@@ -413,10 +415,199 @@ def test_live_redis_cache_and_lua_distributed_lock() -> None:
         assert cache.release_task_lock(lock_key, "owner-B") is False
         assert cache.release_task_lock(lock_key, "owner-A") is True
         assert cache.get_lock_owner(lock_key) is None
+
+        # 3. Shared cross-worker task metadata + ZSET index
+        task_payload = json.dumps({"review_id": review_id, "status": "running"})
+        cache.save_task_record(review_id, task_payload, ttl_sec=60)
+        assert cache.load_task_record(review_id) == task_payload
+        assert task_payload in cache.list_task_records(limit=20)
+
+        # 4. Real Redis Streams (INCR seq + XADD + XRANGE + XREAD)
+        s1 = cache.next_stream_seq(review_id, ttl_sec=60)
+        s2 = cache.next_stream_seq(review_id, ttl_sec=60)
+        assert (s1, s2) == (1, 2)
+        sid1 = cache.append_stream_event(
+            review_id,
+            seq=s1,
+            event="review_started",
+            timestamp="2026-12-28T00:00:00+00:00",
+            data={"step": 1},
+            ttl_sec=60,
+        )
+        cache.append_stream_event(
+            review_id,
+            seq=s2,
+            event="review_completed",
+            timestamp="2026-12-28T00:00:01+00:00",
+            data={"step": 2},
+            ttl_sec=60,
+        )
+        all_events = cache.read_stream_events(review_id, after_seq=0, block_ms=0)
+        assert [e.event for e in all_events] == ["review_started", "review_completed"]
+        delta_events = cache.read_stream_events(
+            review_id,
+            after_stream_id=sid1,
+            after_seq=1,
+            block_ms=0,
+        )
+        assert [e.event for e in delta_events] == ["review_completed"]
+
+        # 5. Real Redis Lua sliding-window rate limiter
+        r1 = cache.check_rate_limit("live_test", rl_client, limit=2, window_sec=30)
+        r2 = cache.check_rate_limit("live_test", rl_client, limit=2, window_sec=30)
+        r3 = cache.check_rate_limit("live_test", rl_client, limit=2, window_sec=30)
+        assert r1.allowed is True and r1.remaining == 1
+        assert r2.allowed is True and r2.remaining == 0
+        assert r3.allowed is False and r3.retry_after_sec >= 1
     finally:
         cache.delete_cached_report(cache_key)
         cache.release_task_lock(lock_key, "owner-A")
+        cache.delete_task_record(review_id)
+        cache.delete_stream(review_id)
+        cache._client.delete(f"pr_sentinel:ratelimit:live_test:{rl_client}")
         cache.close()
+
+
+async def test_multi_worker_cross_instance_sse_and_restart_resilience(
+    gateway_demo_repo: Path,
+) -> None:
+    """Worker A runs review; independent Worker B streams SSE & serves report from shared store."""
+    shared_cache = InMemoryReviewCache()
+    shared_memory = InMemoryRepoMemoryStore()
+    shared_saver = MemorySaver()
+
+    app_worker_a = create_app(
+        cache=shared_cache,
+        memory_store=shared_memory,
+        checkpointer=shared_saver,
+    )
+    app_worker_b = create_app(
+        cache=shared_cache,
+        memory_store=shared_memory,
+        checkpointer=shared_saver,
+    )
+    try:
+        async with (
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app_worker_a),
+                base_url="http://worker-a",
+            ) as client_a,
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app_worker_b),
+                base_url="http://worker-b",
+            ) as client_b,
+        ):
+            # Submit to Worker A
+            resp = await client_a.post(
+                "/api/v1/reviews",
+                json={
+                    "source": "local_git",
+                    "repo_path": str(gateway_demo_repo),
+                    "base_ref": "main",
+                    "head_ref": "feat/token-prefix",
+                    "use_llm": False,
+                    "enable_sandbox": False,
+                    "enable_hitl": False,
+                },
+            )
+            assert resp.status_code == 202
+            review_id = resp.json()["review_id"]
+
+            # Subscribe to live SSE stream on completely separate Worker B!
+            sse_resp = await client_b.get(f"/api/v1/reviews/{review_id}/stream")
+            assert sse_resp.status_code == 200
+            events = _parse_sse(sse_resp.text)
+            event_names = [e["event"] for e in events]
+            assert "node_completed" in event_names
+            assert "review_completed" in event_names
+
+            # Worker B reads task status, list, and report with zero local state from Worker A
+            task_b = await client_b.get(f"/api/v1/reviews/{review_id}")
+            assert task_b.status_code == 200
+            assert task_b.json()["status"] == "completed"
+
+            list_b = await client_b.get("/api/v1/reviews")
+            assert list_b.status_code == 200
+            assert any(item["review_id"] == review_id for item in list_b.json()["items"])
+
+            report_b = await client_b.get(f"/api/v1/reviews/{review_id}/report")
+            assert report_b.status_code == 200
+            assert report_b.json()["overall_risk"] in {"high", "critical", "medium", "low"}
+    finally:
+        await app_worker_a.state.gateway_service.shutdown()
+        await app_worker_b.state.gateway_service.shutdown()
+
+
+async def test_api_key_auth_and_sliding_window_rate_limit(
+    gateway_demo_repo: Path,
+) -> None:
+    """Verify constant-time API key auth (headers + SSE query param) and 429 rate limiting."""
+    app = create_app(
+        cache=InMemoryReviewCache(),
+        memory_store=InMemoryRepoMemoryStore(),
+        checkpointer=MemorySaver(),
+        api_auth_key="sentinel-secret-key",
+        rate_limit_requests=2,
+        rate_limit_window_sec=60,
+    )
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            # 1. /health stays open for infrastructure probes
+            assert (await client.get("/health")).status_code == 200
+
+            # 2. Unauthenticated or wrong key -> 401
+            assert (await client.get("/api/v1/reviews")).status_code == 401
+            assert (
+                await client.get("/api/v1/reviews", headers={"X-API-Key": "wrong"})
+            ).status_code == 401
+
+            # 3. X-API-Key and Bearer auth succeed
+            assert (
+                await client.get("/api/v1/reviews", headers={"X-API-Key": "sentinel-secret-key"})
+            ).status_code == 200
+            assert (
+                await client.get(
+                    "/api/v1/reviews",
+                    headers={"Authorization": "Bearer sentinel-secret-key"},
+                )
+            ).status_code == 200
+
+            req_body = {
+                "source": "local_git",
+                "repo_path": str(gateway_demo_repo),
+                "base_ref": "main",
+                "head_ref": "feat/token-prefix",
+                "use_llm": False,
+                "enable_sandbox": False,
+                "enable_hitl": False,
+            }
+            headers = {"X-API-Key": "sentinel-secret-key"}
+            r1 = await client.post("/api/v1/reviews", json=req_body, headers=headers)
+            assert r1.status_code == 202
+            assert r1.headers["X-RateLimit-Remaining"] == "1"
+            review_id = r1.json()["review_id"]
+
+            # 4. SSE endpoint supports `?api_key=...` for browser EventSource compatibility
+            sse_ok = await client.get(
+                f"/api/v1/reviews/{review_id}/stream",
+                params={"api_key": "sentinel-secret-key"},
+            )
+            assert sse_ok.status_code == 200
+            assert any(e["event"] == "review_completed" for e in _parse_sse(sse_ok.text))
+
+            # 5. 2nd submission succeeds (cache hit), 3rd trips sliding-window 429 + Retry-After
+            r2 = await client.post("/api/v1/reviews", json=req_body, headers=headers)
+            assert r2.status_code == 200
+            assert r2.headers["X-RateLimit-Remaining"] == "0"
+
+            r3 = await client.post("/api/v1/reviews", json=req_body, headers=headers)
+            assert r3.status_code == 429
+            assert int(r3.headers["Retry-After"]) >= 1
+    finally:
+        await app.state.gateway_service.shutdown()
 
 
 # Keep asyncio imported for pytest-asyncio compatibility checks if extended
