@@ -435,6 +435,42 @@ async def report_generator_node(
     suppressed_findings = list(state.get("suppressed_findings") or [])
     routing_summary = model_router.get_summary().model_dump() if model_router is not None else {}
 
+    related_tests_data = state.get("related_tests") or {}
+    diff_files_preview: list[dict[str, Any]] = []
+    for f in bundle.files[:30]:
+        patch_lines: list[dict[str, Any]] = []
+        for hunk in f.hunks[:8]:
+            patch_lines.append(
+                {
+                    "type": "hunk",
+                    "old_line": None,
+                    "new_line": None,
+                    "content": (
+                        f"@@ -{hunk.old_start},{hunk.old_count} "
+                        f"+{hunk.new_start},{hunk.new_count} @@ {hunk.section_heading}".strip()
+                    ),
+                }
+            )
+            for ln in hunk.lines[:80]:
+                patch_lines.append(
+                    {
+                        "type": ln.line_type,
+                        "old_line": ln.old_lineno,
+                        "new_line": ln.new_lineno,
+                        "content": ln.content,
+                    }
+                )
+        diff_files_preview.append(
+            {
+                "path": f.path,
+                "status": f.status,
+                "language": f.language or "text",
+                "additions": f.additions,
+                "deletions": f.deletions,
+                "lines": patch_lines[:160],
+            }
+        )
+
     report = ReviewReport(
         repo_full_name=meta.repo_full_name,
         pr_title=meta.title,
@@ -455,6 +491,10 @@ async def report_generator_node(
             "graph_nodes_count": len(impact.nodes),
             "graph_edges_count": len(impact.edges),
             "graph_truncated": impact.truncated,
+            "nodes": impact.nodes[:120],
+            "edges": impact.edges[:200],
+            "related_tests": list(related_tests_data.get("related_tests") or [])[:40],
+            "diff_files": diff_files_preview,
         },
         git_archaeology_summary={
             "analyzed_files_count": len(git_ev.churn_reports),

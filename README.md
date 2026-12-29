@@ -19,7 +19,8 @@
 - [x] **M11：长期记忆（pgvector）与模型分级路由**（PostgreSQL `pgvector` `<=>` 余弦相似度召回、人工误报反馈学习与自动抑制闭环、`ModelRouter` 强/弱模型按任务分级路由与 Token 占比统计）
 - [x] **M12：FastAPI 后端网关、SSE 流式与 Redis 治理**（异步 FastAPI REST + `text/event-stream` 实时 SSE 节点流与 `Last-Event-ID` 断点续传、Redis 幂等缓存与 Lua 原子分布式任务锁防重、HITL 在线审批恢复与长期记忆 REST 接口）
 - [x] **M13：Langfuse 全链路可观测性集成**（Langfuse v2 Batch Ingestion + Query 客户端、PR 级 `Trace` / 节点与 MCP 工具 `Span` / 强弱模型 `Generation`（客观 Token 与延迟，无美元估价）以及 HITL 人工审批 `Score` 回传、故障 Fail-Open 隔离）
-- [ ] **M14：React + TS 前端工作台与调用链可视化**
+- [x] **M14：React + TS 前端工作台与调用链可视化**（Vite + React 19 + TypeScript + Tailwind v4 + React Flow 交互式 AST 影响面拓扑图、原生 `EventSource` SSE 实时推理流、结构化证据链报告与 Langfuse 直链、高危 PR HITL 在线审批台、Unified Diff 高亮与 `pgvector` 长期记忆控制台）
+- [ ] **M15：Golden Dataset、Harness 消融评测与文档**
 
 ## 目录结构
 
@@ -112,6 +113,10 @@ uv run pr-sentinel-api --host 127.0.0.1 --port 8000
 
 # M13：真实 Langfuse v2 全链路 Trace / Span / Generation / HITL Score 埋点与回查自检
 uv run python scripts/verify_observability.py
+
+# M14：启动前后端全栈工作台（前端 http://127.0.0.1:5173 自动代理后端 http://127.0.0.1:8000）
+uv run pr-sentinel-api --host 127.0.0.1 --port 8000
+cd frontend && npm install && npm run dev
 
 # 运行单元测试与代码质量检查
 uv run pytest -m "not integration"

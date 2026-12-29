@@ -290,6 +290,14 @@ def _summarize_node_update(node_name: str, update: dict[str, Any]) -> dict[str, 
 
     guardrails = update.get("guardrail_events") or []
     tool_logs = update.get("tool_call_log") or []
+    tool_call_details: list[dict[str, Any]] = []
+    if isinstance(tool_logs, list):
+        for item in tool_logs[:20]:
+            if hasattr(item, "model_dump"):
+                tool_call_details.append(item.model_dump())
+            elif isinstance(item, dict):
+                tool_call_details.append(item)
+
     payload: dict[str, Any] = {
         "node": node_name,
         "status": latest_trace.status if latest_trace is not None else "ok",
@@ -297,14 +305,28 @@ def _summarize_node_update(node_name: str, update: dict[str, Any]) -> dict[str, 
         "summary": latest_trace.summary if latest_trace is not None else f"{node_name} completed.",
         "tool_calls": latest_trace.tool_calls if latest_trace is not None else [],
         "tool_calls_count": len(tool_logs) if isinstance(tool_logs, list) else 0,
+        "tool_call_details": tool_call_details,
         "guardrail_events_count": len(guardrails) if isinstance(guardrails, list) else 0,
     }
     if "iteration_count" in update:
         payload["iteration_count"] = update["iteration_count"]
     if "impact_graph" in update and hasattr(update["impact_graph"], "model_dump"):
         graph_data = update["impact_graph"]
-        payload["impact_nodes_count"] = len(getattr(graph_data, "nodes", []))
-        payload["impact_edges_count"] = len(getattr(graph_data, "edges", []))
+        nodes = list(getattr(graph_data, "nodes", []))
+        edges = list(getattr(graph_data, "edges", []))
+        payload["impact_nodes_count"] = len(nodes)
+        payload["impact_edges_count"] = len(edges)
+        payload["impact_graph"] = {
+            "nodes": nodes[:120],
+            "edges": edges[:200],
+            "affected_files": list(getattr(graph_data, "affected_files", [])),
+        }
+    if "related_tests" in update and isinstance(update["related_tests"], dict):
+        payload["related_tests"] = list(update["related_tests"].get("related_tests") or [])[:40]
+    if "sandbox_results" in update and hasattr(update["sandbox_results"], "model_dump"):
+        sb = update["sandbox_results"]
+        payload["sandbox_status"] = getattr(sb, "sandbox_status", "skipped")
+        payload["pytest_result"] = getattr(sb, "pytest_result", None)
     if "final_report" in update and isinstance(update["final_report"], ReviewReport):
         payload["overall_risk"] = update["final_report"].overall_risk
         payload["findings_count"] = len(update["final_report"].findings)
