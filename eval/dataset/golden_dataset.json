@@ -1,0 +1,2758 @@
+{
+  "version": "1.0.0",
+  "description": "PR-Sentinel 60-case Golden Benchmark Dataset (36 bug-introducing / high-risk PRs + 24 safe PRs) modeled after FastAPI, Requests, HTTPX, Pydantic, and Flask repositories.",
+  "positive_count": 36,
+  "negative_count": 24,
+  "cases": [
+    {
+      "case_id": "POS-BC-01",
+      "archetype_repo": "tiangolo/fastapi",
+      "title": "refactor(routing): tighten normalize_route normalization behavior",
+      "description": "Changes return normalization and empty-input error behavior of `normalize_route` used across 3 upstream modules.",
+      "is_risky": true,
+      "expected_category": "breaking_change",
+      "root_cause_file": "src/fastapi_lite/routing.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/fastapi_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/fastapi_lite/routing.py",
+          "content": "def normalize_route(value: str) -> str:\n    return value.strip().lower()\n"
+        },
+        {
+          "path": "src/fastapi_lite/app.py",
+          "content": "from fastapi_lite.routing import normalize_route\n\ndef mount(value: str) -> str:\n    return normalize_route(value)\n"
+        },
+        {
+          "path": "src/fastapi_lite/router.py",
+          "content": "from fastapi_lite.routing import normalize_route\n\ndef include(value: str) -> str:\n    return normalize_route(value)\n"
+        },
+        {
+          "path": "src/fastapi_lite/openapi.py",
+          "content": "from fastapi_lite.routing import normalize_route\n\ndef build_spec(value: str) -> str:\n    return normalize_route(value)\n"
+        },
+        {
+          "path": "tests/test_routing.py",
+          "content": "from fastapi_lite.routing import normalize_route\n\ndef test_normalize_route() -> None:\n    assert normalize_route(' Demo ') == 'demo'\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/fastapi_lite/routing.py",
+          "content": "def normalize_route(value: str, strict: bool = True) -> str:\n    cleaned = value.strip()\n    if strict and not cleaned:\n        raise ValueError('empty value')\n    return cleaned.upper()\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "tiangolo/fastapi contract-change pattern #1",
+      "tags": [
+        "positive",
+        "breaking_change",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-BC-02",
+      "archetype_repo": "psf/requests",
+      "title": "refactor(headers): tighten parse_header normalization behavior",
+      "description": "Changes return normalization and empty-input error behavior of `parse_header` used across 3 upstream modules.",
+      "is_risky": true,
+      "expected_category": "breaking_change",
+      "root_cause_file": "src/req_lite/headers.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/req_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/req_lite/headers.py",
+          "content": "def parse_header(value: str) -> str:\n    return value.strip().lower()\n"
+        },
+        {
+          "path": "src/req_lite/sessions.py",
+          "content": "from req_lite.headers import parse_header\n\ndef send(value: str) -> str:\n    return parse_header(value)\n"
+        },
+        {
+          "path": "src/req_lite/adapters.py",
+          "content": "from req_lite.headers import parse_header\n\ndef dispatch(value: str) -> str:\n    return parse_header(value)\n"
+        },
+        {
+          "path": "src/req_lite/models.py",
+          "content": "from req_lite.headers import parse_header\n\ndef prepare(value: str) -> str:\n    return parse_header(value)\n"
+        },
+        {
+          "path": "tests/test_headers.py",
+          "content": "from req_lite.headers import parse_header\n\ndef test_parse_header() -> None:\n    assert parse_header(' Demo ') == 'demo'\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/req_lite/headers.py",
+          "content": "def parse_header(value: str, strict: bool = True) -> str:\n    cleaned = value.strip()\n    if strict and not cleaned:\n        raise ValueError('empty value')\n    return cleaned.upper()\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "psf/requests contract-change pattern #2",
+      "tags": [
+        "positive",
+        "breaking_change",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-BC-03",
+      "archetype_repo": "encode/httpx",
+      "title": "refactor(urls): tighten join_url normalization behavior",
+      "description": "Changes return normalization and empty-input error behavior of `join_url` used across 3 upstream modules.",
+      "is_risky": true,
+      "expected_category": "breaking_change",
+      "root_cause_file": "src/httpx_lite/urls.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/httpx_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/httpx_lite/urls.py",
+          "content": "def join_url(value: str) -> str:\n    return value.strip().lower()\n"
+        },
+        {
+          "path": "src/httpx_lite/client.py",
+          "content": "from httpx_lite.urls import join_url\n\ndef build_req(value: str) -> str:\n    return join_url(value)\n"
+        },
+        {
+          "path": "src/httpx_lite/redirects.py",
+          "content": "from httpx_lite.urls import join_url\n\ndef follow(value: str) -> str:\n    return join_url(value)\n"
+        },
+        {
+          "path": "src/httpx_lite/transport.py",
+          "content": "from httpx_lite.urls import join_url\n\ndef connect(value: str) -> str:\n    return join_url(value)\n"
+        },
+        {
+          "path": "tests/test_urls.py",
+          "content": "from httpx_lite.urls import join_url\n\ndef test_join_url() -> None:\n    assert join_url(' Demo ') == 'demo'\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/httpx_lite/urls.py",
+          "content": "def join_url(value: str, strict: bool = True) -> str:\n    cleaned = value.strip()\n    if strict and not cleaned:\n        raise ValueError('empty value')\n    return cleaned.upper()\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "encode/httpx contract-change pattern #3",
+      "tags": [
+        "positive",
+        "breaking_change",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-BC-04",
+      "archetype_repo": "pydantic/pydantic",
+      "title": "refactor(validators): tighten coerce_field normalization behavior",
+      "description": "Changes return normalization and empty-input error behavior of `coerce_field` used across 3 upstream modules.",
+      "is_risky": true,
+      "expected_category": "breaking_change",
+      "root_cause_file": "src/pyd_lite/validators.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/pyd_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/pyd_lite/validators.py",
+          "content": "def coerce_field(value: str) -> str:\n    return value.strip().lower()\n"
+        },
+        {
+          "path": "src/pyd_lite/main.py",
+          "content": "from pyd_lite.validators import coerce_field\n\ndef validate(value: str) -> str:\n    return coerce_field(value)\n"
+        },
+        {
+          "path": "src/pyd_lite/schema.py",
+          "content": "from pyd_lite.validators import coerce_field\n\ndef to_json(value: str) -> str:\n    return coerce_field(value)\n"
+        },
+        {
+          "path": "src/pyd_lite/fields.py",
+          "content": "from pyd_lite.validators import coerce_field\n\ndef apply(value: str) -> str:\n    return coerce_field(value)\n"
+        },
+        {
+          "path": "tests/test_validators.py",
+          "content": "from pyd_lite.validators import coerce_field\n\ndef test_coerce_field() -> None:\n    assert coerce_field(' Demo ') == 'demo'\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/pyd_lite/validators.py",
+          "content": "def coerce_field(value: str, strict: bool = True) -> str:\n    cleaned = value.strip()\n    if strict and not cleaned:\n        raise ValueError('empty value')\n    return cleaned.upper()\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "pydantic/pydantic contract-change pattern #4",
+      "tags": [
+        "positive",
+        "breaking_change",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-BC-05",
+      "archetype_repo": "pallets/flask",
+      "title": "refactor(blueprints): tighten resolve_prefix normalization behavior",
+      "description": "Changes return normalization and empty-input error behavior of `resolve_prefix` used across 3 upstream modules.",
+      "is_risky": true,
+      "expected_category": "breaking_change",
+      "root_cause_file": "src/flask_lite/blueprints.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/flask_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/flask_lite/blueprints.py",
+          "content": "def resolve_prefix(value: str) -> str:\n    return value.strip().lower()\n"
+        },
+        {
+          "path": "src/flask_lite/app.py",
+          "content": "from flask_lite.blueprints import resolve_prefix\n\ndef register(value: str) -> str:\n    return resolve_prefix(value)\n"
+        },
+        {
+          "path": "src/flask_lite/views.py",
+          "content": "from flask_lite.blueprints import resolve_prefix\n\ndef dispatch(value: str) -> str:\n    return resolve_prefix(value)\n"
+        },
+        {
+          "path": "src/flask_lite/cli.py",
+          "content": "from flask_lite.blueprints import resolve_prefix\n\ndef routes(value: str) -> str:\n    return resolve_prefix(value)\n"
+        },
+        {
+          "path": "tests/test_blueprints.py",
+          "content": "from flask_lite.blueprints import resolve_prefix\n\ndef test_resolve_prefix() -> None:\n    assert resolve_prefix(' Demo ') == 'demo'\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/flask_lite/blueprints.py",
+          "content": "def resolve_prefix(value: str, strict: bool = True) -> str:\n    cleaned = value.strip()\n    if strict and not cleaned:\n        raise ValueError('empty value')\n    return cleaned.upper()\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "pallets/flask contract-change pattern #5",
+      "tags": [
+        "positive",
+        "breaking_change",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-BC-06",
+      "archetype_repo": "tiangolo/fastapi",
+      "title": "refactor(params): tighten extract_query normalization behavior",
+      "description": "Changes return normalization and empty-input error behavior of `extract_query` used across 3 upstream modules.",
+      "is_risky": true,
+      "expected_category": "breaking_change",
+      "root_cause_file": "src/fastapi_lite/params.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/fastapi_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/fastapi_lite/params.py",
+          "content": "def extract_query(value: str) -> str:\n    return value.strip().lower()\n"
+        },
+        {
+          "path": "src/fastapi_lite/dep.py",
+          "content": "from fastapi_lite.params import extract_query\n\ndef solve(value: str) -> str:\n    return extract_query(value)\n"
+        },
+        {
+          "path": "src/fastapi_lite/routing.py",
+          "content": "from fastapi_lite.params import extract_query\n\ndef call(value: str) -> str:\n    return extract_query(value)\n"
+        },
+        {
+          "path": "src/fastapi_lite/docs.py",
+          "content": "from fastapi_lite.params import extract_query\n\ndef describe(value: str) -> str:\n    return extract_query(value)\n"
+        },
+        {
+          "path": "tests/test_params.py",
+          "content": "from fastapi_lite.params import extract_query\n\ndef test_extract_query() -> None:\n    assert extract_query(' Demo ') == 'demo'\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/fastapi_lite/params.py",
+          "content": "def extract_query(value: str, strict: bool = True) -> str:\n    cleaned = value.strip()\n    if strict and not cleaned:\n        raise ValueError('empty value')\n    return cleaned.upper()\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "tiangolo/fastapi contract-change pattern #6",
+      "tags": [
+        "positive",
+        "breaking_change",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-BC-07",
+      "archetype_repo": "psf/requests",
+      "title": "refactor(cookies): tighten serialize_cookie normalization behavior",
+      "description": "Changes return normalization and empty-input error behavior of `serialize_cookie` used across 3 upstream modules.",
+      "is_risky": true,
+      "expected_category": "breaking_change",
+      "root_cause_file": "src/req_lite/cookies.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/req_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/req_lite/cookies.py",
+          "content": "def serialize_cookie(value: str) -> str:\n    return value.strip().lower()\n"
+        },
+        {
+          "path": "src/req_lite/sessions.py",
+          "content": "from req_lite.cookies import serialize_cookie\n\ndef merge(value: str) -> str:\n    return serialize_cookie(value)\n"
+        },
+        {
+          "path": "src/req_lite/auth.py",
+          "content": "from req_lite.cookies import serialize_cookie\n\ndef attach(value: str) -> str:\n    return serialize_cookie(value)\n"
+        },
+        {
+          "path": "src/req_lite/jar.py",
+          "content": "from req_lite.cookies import serialize_cookie\n\ndef dump(value: str) -> str:\n    return serialize_cookie(value)\n"
+        },
+        {
+          "path": "tests/test_cookies.py",
+          "content": "from req_lite.cookies import serialize_cookie\n\ndef test_serialize_cookie() -> None:\n    assert serialize_cookie(' Demo ') == 'demo'\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/req_lite/cookies.py",
+          "content": "def serialize_cookie(value: str, strict: bool = True) -> str:\n    cleaned = value.strip()\n    if strict and not cleaned:\n        raise ValueError('empty value')\n    return cleaned.upper()\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "psf/requests contract-change pattern #7",
+      "tags": [
+        "positive",
+        "breaking_change",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-BC-08",
+      "archetype_repo": "encode/httpx",
+      "title": "refactor(content): tighten encode_body normalization behavior",
+      "description": "Changes return normalization and empty-input error behavior of `encode_body` used across 3 upstream modules.",
+      "is_risky": true,
+      "expected_category": "breaking_change",
+      "root_cause_file": "src/httpx_lite/content.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/httpx_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/httpx_lite/content.py",
+          "content": "def encode_body(value: str) -> str:\n    return value.strip().lower()\n"
+        },
+        {
+          "path": "src/httpx_lite/client.py",
+          "content": "from httpx_lite.content import encode_body\n\ndef post(value: str) -> str:\n    return encode_body(value)\n"
+        },
+        {
+          "path": "src/httpx_lite/async_cli.py",
+          "content": "from httpx_lite.content import encode_body\n\ndef send(value: str) -> str:\n    return encode_body(value)\n"
+        },
+        {
+          "path": "src/httpx_lite/multipart.py",
+          "content": "from httpx_lite.content import encode_body\n\ndef pack(value: str) -> str:\n    return encode_body(value)\n"
+        },
+        {
+          "path": "tests/test_content.py",
+          "content": "from httpx_lite.content import encode_body\n\ndef test_encode_body() -> None:\n    assert encode_body(' Demo ') == 'demo'\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/httpx_lite/content.py",
+          "content": "def encode_body(value: str, strict: bool = True) -> str:\n    cleaned = value.strip()\n    if strict and not cleaned:\n        raise ValueError('empty value')\n    return cleaned.upper()\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "encode/httpx contract-change pattern #8",
+      "tags": [
+        "positive",
+        "breaking_change",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-BC-09",
+      "archetype_repo": "pydantic/pydantic",
+      "title": "refactor(serializers): tighten dump_value normalization behavior",
+      "description": "Changes return normalization and empty-input error behavior of `dump_value` used across 3 upstream modules.",
+      "is_risky": true,
+      "expected_category": "breaking_change",
+      "root_cause_file": "src/pyd_lite/serializers.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/pyd_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/pyd_lite/serializers.py",
+          "content": "def dump_value(value: str) -> str:\n    return value.strip().lower()\n"
+        },
+        {
+          "path": "src/pyd_lite/main.py",
+          "content": "from pyd_lite.serializers import dump_value\n\ndef model_dump(value: str) -> str:\n    return dump_value(value)\n"
+        },
+        {
+          "path": "src/pyd_lite/json_out.py",
+          "content": "from pyd_lite.serializers import dump_value\n\ndef encode(value: str) -> str:\n    return dump_value(value)\n"
+        },
+        {
+          "path": "src/pyd_lite/alias.py",
+          "content": "from pyd_lite.serializers import dump_value\n\ndef map_key(value: str) -> str:\n    return dump_value(value)\n"
+        },
+        {
+          "path": "tests/test_serializers.py",
+          "content": "from pyd_lite.serializers import dump_value\n\ndef test_dump_value() -> None:\n    assert dump_value(' Demo ') == 'demo'\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/pyd_lite/serializers.py",
+          "content": "def dump_value(value: str, strict: bool = True) -> str:\n    cleaned = value.strip()\n    if strict and not cleaned:\n        raise ValueError('empty value')\n    return cleaned.upper()\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "pydantic/pydantic contract-change pattern #9",
+      "tags": [
+        "positive",
+        "breaking_change",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-BC-10",
+      "archetype_repo": "pallets/flask",
+      "title": "refactor(sessions): tighten sign_payload normalization behavior",
+      "description": "Changes return normalization and empty-input error behavior of `sign_payload` used across 3 upstream modules.",
+      "is_risky": true,
+      "expected_category": "breaking_change",
+      "root_cause_file": "src/flask_lite/sessions.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/flask_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/flask_lite/sessions.py",
+          "content": "def sign_payload(value: str) -> str:\n    return value.strip().lower()\n"
+        },
+        {
+          "path": "src/flask_lite/ctx.py",
+          "content": "from flask_lite.sessions import sign_payload\n\ndef save(value: str) -> str:\n    return sign_payload(value)\n"
+        },
+        {
+          "path": "src/flask_lite/cookies.py",
+          "content": "from flask_lite.sessions import sign_payload\n\ndef emit(value: str) -> str:\n    return sign_payload(value)\n"
+        },
+        {
+          "path": "src/flask_lite/test_cli.py",
+          "content": "from flask_lite.sessions import sign_payload\n\ndef seed(value: str) -> str:\n    return sign_payload(value)\n"
+        },
+        {
+          "path": "tests/test_sessions.py",
+          "content": "from flask_lite.sessions import sign_payload\n\ndef test_sign_payload() -> None:\n    assert sign_payload(' Demo ') == 'demo'\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/flask_lite/sessions.py",
+          "content": "def sign_payload(value: str, strict: bool = True) -> str:\n    cleaned = value.strip()\n    if strict and not cleaned:\n        raise ValueError('empty value')\n    return cleaned.upper()\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "pallets/flask contract-change pattern #10",
+      "tags": [
+        "positive",
+        "breaking_change",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-BC-11",
+      "archetype_repo": "tiangolo/fastapi",
+      "title": "refactor(responses): tighten render_json normalization behavior",
+      "description": "Changes return normalization and empty-input error behavior of `render_json` used across 3 upstream modules.",
+      "is_risky": true,
+      "expected_category": "breaking_change",
+      "root_cause_file": "src/fastapi_lite/responses.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/fastapi_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/fastapi_lite/responses.py",
+          "content": "def render_json(value: str) -> str:\n    return value.strip().lower()\n"
+        },
+        {
+          "path": "src/fastapi_lite/routing.py",
+          "content": "from fastapi_lite.responses import render_json\n\ndef respond(value: str) -> str:\n    return render_json(value)\n"
+        },
+        {
+          "path": "src/fastapi_lite/errors.py",
+          "content": "from fastapi_lite.responses import render_json\n\ndef format(value: str) -> str:\n    return render_json(value)\n"
+        },
+        {
+          "path": "src/fastapi_lite/stream.py",
+          "content": "from fastapi_lite.responses import render_json\n\ndef chunk(value: str) -> str:\n    return render_json(value)\n"
+        },
+        {
+          "path": "tests/test_responses.py",
+          "content": "from fastapi_lite.responses import render_json\n\ndef test_render_json() -> None:\n    assert render_json(' Demo ') == 'demo'\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/fastapi_lite/responses.py",
+          "content": "def render_json(value: str, strict: bool = True) -> str:\n    cleaned = value.strip()\n    if strict and not cleaned:\n        raise ValueError('empty value')\n    return cleaned.upper()\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "tiangolo/fastapi contract-change pattern #11",
+      "tags": [
+        "positive",
+        "breaking_change",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-BC-12",
+      "archetype_repo": "encode/httpx",
+      "title": "refactor(limits): tighten compute_backoff normalization behavior",
+      "description": "Changes return normalization and empty-input error behavior of `compute_backoff` used across 3 upstream modules.",
+      "is_risky": true,
+      "expected_category": "breaking_change",
+      "root_cause_file": "src/httpx_lite/limits.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/httpx_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/httpx_lite/limits.py",
+          "content": "def compute_backoff(value: str) -> str:\n    return value.strip().lower()\n"
+        },
+        {
+          "path": "src/httpx_lite/pool.py",
+          "content": "from httpx_lite.limits import compute_backoff\n\ndef retry(value: str) -> str:\n    return compute_backoff(value)\n"
+        },
+        {
+          "path": "src/httpx_lite/client.py",
+          "content": "from httpx_lite.limits import compute_backoff\n\ndef request(value: str) -> str:\n    return compute_backoff(value)\n"
+        },
+        {
+          "path": "src/httpx_lite/proxy.py",
+          "content": "from httpx_lite.limits import compute_backoff\n\ndef tunnel(value: str) -> str:\n    return compute_backoff(value)\n"
+        },
+        {
+          "path": "tests/test_limits.py",
+          "content": "from httpx_lite.limits import compute_backoff\n\ndef test_compute_backoff() -> None:\n    assert compute_backoff(' Demo ') == 'demo'\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/httpx_lite/limits.py",
+          "content": "def compute_backoff(value: str, strict: bool = True) -> str:\n    cleaned = value.strip()\n    if strict and not cleaned:\n        raise ValueError('empty value')\n    return cleaned.upper()\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "encode/httpx contract-change pattern #12",
+      "tags": [
+        "positive",
+        "breaking_change",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-GIT-01",
+      "archetype_repo": "psf/requests",
+      "title": "chore(utils): simplify parse_netrc trimming logic",
+      "description": "Modifies high-churn historical revert hotspot `src/req_lite/utils.py`.",
+      "is_risky": true,
+      "expected_category": "hotspot_churn",
+      "root_cause_file": "src/req_lite/utils.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/req_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/req_lite/utils.py",
+          "content": "def parse_netrc(raw: str) -> str:\n    return raw.strip()\n"
+        },
+        {
+          "path": "tests/test_utils.py",
+          "content": "from req_lite.utils import parse_netrc\n\ndef test_parse_netrc() -> None:\n    assert parse_netrc('a ') == 'a'\n"
+        }
+      ],
+      "history_commits": [
+        {
+          "message": "fix(utils): handle edge whitespace regression in parse_netrc",
+          "files": [
+            {
+              "path": "src/req_lite/utils.py",
+              "content": "def parse_netrc(raw: str) -> str:\n    return raw.strip().replace('\\r', '')\n"
+            }
+          ]
+        },
+        {
+          "message": "Revert \"fix(utils): handle edge whitespace regression in parse_netrc\"",
+          "files": [
+            {
+              "path": "src/req_lite/utils.py",
+              "content": "def parse_netrc(raw: str) -> str:\n    return raw.strip()\n"
+            }
+          ]
+        },
+        {
+          "message": "fix(utils): prevent empty string crash in parse_netrc",
+          "files": [
+            {
+              "path": "src/req_lite/utils.py",
+              "content": "def parse_netrc(raw: str) -> str:\n    return (raw or '').strip()\n"
+            }
+          ]
+        }
+      ],
+      "pr_files": [
+        {
+          "path": "src/req_lite/utils.py",
+          "content": "def parse_netrc(raw: str) -> str:\n    return raw.lstrip().rstrip('/')\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "psf/requests historical-revert pattern #1",
+      "tags": [
+        "positive",
+        "hotspot_churn",
+        "git_archaeology"
+      ]
+    },
+    {
+      "case_id": "POS-GIT-02",
+      "archetype_repo": "encode/httpx",
+      "title": "chore(decoders): simplify decode_chunk trimming logic",
+      "description": "Modifies high-churn historical revert hotspot `src/httpx_lite/decoders.py`.",
+      "is_risky": true,
+      "expected_category": "hotspot_churn",
+      "root_cause_file": "src/httpx_lite/decoders.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/httpx_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/httpx_lite/decoders.py",
+          "content": "def decode_chunk(raw: str) -> str:\n    return raw.strip()\n"
+        },
+        {
+          "path": "tests/test_decoders.py",
+          "content": "from httpx_lite.decoders import decode_chunk\n\ndef test_decode_chunk() -> None:\n    assert decode_chunk('a ') == 'a'\n"
+        }
+      ],
+      "history_commits": [
+        {
+          "message": "fix(decoders): handle edge whitespace regression in decode_chunk",
+          "files": [
+            {
+              "path": "src/httpx_lite/decoders.py",
+              "content": "def decode_chunk(raw: str) -> str:\n    return raw.strip().replace('\\r', '')\n"
+            }
+          ]
+        },
+        {
+          "message": "Revert \"fix(decoders): handle edge whitespace regression in decode_chunk\"",
+          "files": [
+            {
+              "path": "src/httpx_lite/decoders.py",
+              "content": "def decode_chunk(raw: str) -> str:\n    return raw.strip()\n"
+            }
+          ]
+        },
+        {
+          "message": "fix(decoders): prevent empty string crash in decode_chunk",
+          "files": [
+            {
+              "path": "src/httpx_lite/decoders.py",
+              "content": "def decode_chunk(raw: str) -> str:\n    return (raw or '').strip()\n"
+            }
+          ]
+        }
+      ],
+      "pr_files": [
+        {
+          "path": "src/httpx_lite/decoders.py",
+          "content": "def decode_chunk(raw: str) -> str:\n    return raw.lstrip().rstrip('/')\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "encode/httpx historical-revert pattern #2",
+      "tags": [
+        "positive",
+        "hotspot_churn",
+        "git_archaeology"
+      ]
+    },
+    {
+      "case_id": "POS-GIT-03",
+      "archetype_repo": "tiangolo/fastapi",
+      "title": "chore(encoders): simplify jsonable_encode trimming logic",
+      "description": "Modifies high-churn historical revert hotspot `src/fastapi_lite/encoders.py`.",
+      "is_risky": true,
+      "expected_category": "hotspot_churn",
+      "root_cause_file": "src/fastapi_lite/encoders.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/fastapi_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/fastapi_lite/encoders.py",
+          "content": "def jsonable_encode(raw: str) -> str:\n    return raw.strip()\n"
+        },
+        {
+          "path": "tests/test_encoders.py",
+          "content": "from fastapi_lite.encoders import jsonable_encode\n\ndef test_jsonable_encode() -> None:\n    assert jsonable_encode('a ') == 'a'\n"
+        }
+      ],
+      "history_commits": [
+        {
+          "message": "fix(encoders): handle edge whitespace regression in jsonable_encode",
+          "files": [
+            {
+              "path": "src/fastapi_lite/encoders.py",
+              "content": "def jsonable_encode(raw: str) -> str:\n    return raw.strip().replace('\\r', '')\n"
+            }
+          ]
+        },
+        {
+          "message": "Revert \"fix(encoders): handle edge whitespace regression in jsonable_encode\"",
+          "files": [
+            {
+              "path": "src/fastapi_lite/encoders.py",
+              "content": "def jsonable_encode(raw: str) -> str:\n    return raw.strip()\n"
+            }
+          ]
+        },
+        {
+          "message": "fix(encoders): prevent empty string crash in jsonable_encode",
+          "files": [
+            {
+              "path": "src/fastapi_lite/encoders.py",
+              "content": "def jsonable_encode(raw: str) -> str:\n    return (raw or '').strip()\n"
+            }
+          ]
+        }
+      ],
+      "pr_files": [
+        {
+          "path": "src/fastapi_lite/encoders.py",
+          "content": "def jsonable_encode(raw: str) -> str:\n    return raw.lstrip().rstrip('/')\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "tiangolo/fastapi historical-revert pattern #3",
+      "tags": [
+        "positive",
+        "hotspot_churn",
+        "git_archaeology"
+      ]
+    },
+    {
+      "case_id": "POS-GIT-04",
+      "archetype_repo": "pydantic/pydantic",
+      "title": "chore(datetime_parse): simplify parse_iso_dt trimming logic",
+      "description": "Modifies high-churn historical revert hotspot `src/pyd_lite/datetime_parse.py`.",
+      "is_risky": true,
+      "expected_category": "hotspot_churn",
+      "root_cause_file": "src/pyd_lite/datetime_parse.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/pyd_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/pyd_lite/datetime_parse.py",
+          "content": "def parse_iso_dt(raw: str) -> str:\n    return raw.strip()\n"
+        },
+        {
+          "path": "tests/test_datetime_parse.py",
+          "content": "from pyd_lite.datetime_parse import parse_iso_dt\n\ndef test_parse_iso_dt() -> None:\n    assert parse_iso_dt('a ') == 'a'\n"
+        }
+      ],
+      "history_commits": [
+        {
+          "message": "fix(datetime_parse): handle edge whitespace regression in parse_iso_dt",
+          "files": [
+            {
+              "path": "src/pyd_lite/datetime_parse.py",
+              "content": "def parse_iso_dt(raw: str) -> str:\n    return raw.strip().replace('\\r', '')\n"
+            }
+          ]
+        },
+        {
+          "message": "Revert \"fix(datetime_parse): handle edge whitespace regression in parse_iso_dt\"",
+          "files": [
+            {
+              "path": "src/pyd_lite/datetime_parse.py",
+              "content": "def parse_iso_dt(raw: str) -> str:\n    return raw.strip()\n"
+            }
+          ]
+        },
+        {
+          "message": "fix(datetime_parse): prevent empty string crash in parse_iso_dt",
+          "files": [
+            {
+              "path": "src/pyd_lite/datetime_parse.py",
+              "content": "def parse_iso_dt(raw: str) -> str:\n    return (raw or '').strip()\n"
+            }
+          ]
+        }
+      ],
+      "pr_files": [
+        {
+          "path": "src/pyd_lite/datetime_parse.py",
+          "content": "def parse_iso_dt(raw: str) -> str:\n    return raw.lstrip().rstrip('/')\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "pydantic/pydantic historical-revert pattern #4",
+      "tags": [
+        "positive",
+        "hotspot_churn",
+        "git_archaeology"
+      ]
+    },
+    {
+      "case_id": "POS-GIT-05",
+      "archetype_repo": "pallets/flask",
+      "title": "chore(helpers): simplify safe_join_path trimming logic",
+      "description": "Modifies high-churn historical revert hotspot `src/flask_lite/helpers.py`.",
+      "is_risky": true,
+      "expected_category": "hotspot_churn",
+      "root_cause_file": "src/flask_lite/helpers.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/flask_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/flask_lite/helpers.py",
+          "content": "def safe_join_path(raw: str) -> str:\n    return raw.strip()\n"
+        },
+        {
+          "path": "tests/test_helpers.py",
+          "content": "from flask_lite.helpers import safe_join_path\n\ndef test_safe_join_path() -> None:\n    assert safe_join_path('a ') == 'a'\n"
+        }
+      ],
+      "history_commits": [
+        {
+          "message": "fix(helpers): handle edge whitespace regression in safe_join_path",
+          "files": [
+            {
+              "path": "src/flask_lite/helpers.py",
+              "content": "def safe_join_path(raw: str) -> str:\n    return raw.strip().replace('\\r', '')\n"
+            }
+          ]
+        },
+        {
+          "message": "Revert \"fix(helpers): handle edge whitespace regression in safe_join_path\"",
+          "files": [
+            {
+              "path": "src/flask_lite/helpers.py",
+              "content": "def safe_join_path(raw: str) -> str:\n    return raw.strip()\n"
+            }
+          ]
+        },
+        {
+          "message": "fix(helpers): prevent empty string crash in safe_join_path",
+          "files": [
+            {
+              "path": "src/flask_lite/helpers.py",
+              "content": "def safe_join_path(raw: str) -> str:\n    return (raw or '').strip()\n"
+            }
+          ]
+        }
+      ],
+      "pr_files": [
+        {
+          "path": "src/flask_lite/helpers.py",
+          "content": "def safe_join_path(raw: str) -> str:\n    return raw.lstrip().rstrip('/')\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "pallets/flask historical-revert pattern #5",
+      "tags": [
+        "positive",
+        "hotspot_churn",
+        "git_archaeology"
+      ]
+    },
+    {
+      "case_id": "POS-GIT-06",
+      "archetype_repo": "psf/requests",
+      "title": "chore(structures): simplify lookup_header trimming logic",
+      "description": "Modifies high-churn historical revert hotspot `src/req_lite/structures.py`.",
+      "is_risky": true,
+      "expected_category": "hotspot_churn",
+      "root_cause_file": "src/req_lite/structures.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/req_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/req_lite/structures.py",
+          "content": "def lookup_header(raw: str) -> str:\n    return raw.strip()\n"
+        },
+        {
+          "path": "tests/test_structures.py",
+          "content": "from req_lite.structures import lookup_header\n\ndef test_lookup_header() -> None:\n    assert lookup_header('a ') == 'a'\n"
+        }
+      ],
+      "history_commits": [
+        {
+          "message": "fix(structures): handle edge whitespace regression in lookup_header",
+          "files": [
+            {
+              "path": "src/req_lite/structures.py",
+              "content": "def lookup_header(raw: str) -> str:\n    return raw.strip().replace('\\r', '')\n"
+            }
+          ]
+        },
+        {
+          "message": "Revert \"fix(structures): handle edge whitespace regression in lookup_header\"",
+          "files": [
+            {
+              "path": "src/req_lite/structures.py",
+              "content": "def lookup_header(raw: str) -> str:\n    return raw.strip()\n"
+            }
+          ]
+        },
+        {
+          "message": "fix(structures): prevent empty string crash in lookup_header",
+          "files": [
+            {
+              "path": "src/req_lite/structures.py",
+              "content": "def lookup_header(raw: str) -> str:\n    return (raw or '').strip()\n"
+            }
+          ]
+        }
+      ],
+      "pr_files": [
+        {
+          "path": "src/req_lite/structures.py",
+          "content": "def lookup_header(raw: str) -> str:\n    return raw.lstrip().rstrip('/')\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "psf/requests historical-revert pattern #6",
+      "tags": [
+        "positive",
+        "hotspot_churn",
+        "git_archaeology"
+      ]
+    },
+    {
+      "case_id": "POS-GIT-07",
+      "archetype_repo": "encode/httpx",
+      "title": "chore(auth_flow): simplify parse_challenge trimming logic",
+      "description": "Modifies high-churn historical revert hotspot `src/httpx_lite/auth_flow.py`.",
+      "is_risky": true,
+      "expected_category": "hotspot_churn",
+      "root_cause_file": "src/httpx_lite/auth_flow.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/httpx_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/httpx_lite/auth_flow.py",
+          "content": "def parse_challenge(raw: str) -> str:\n    return raw.strip()\n"
+        },
+        {
+          "path": "tests/test_auth_flow.py",
+          "content": "from httpx_lite.auth_flow import parse_challenge\n\ndef test_parse_challenge() -> None:\n    assert parse_challenge('a ') == 'a'\n"
+        }
+      ],
+      "history_commits": [
+        {
+          "message": "fix(auth_flow): handle edge whitespace regression in parse_challenge",
+          "files": [
+            {
+              "path": "src/httpx_lite/auth_flow.py",
+              "content": "def parse_challenge(raw: str) -> str:\n    return raw.strip().replace('\\r', '')\n"
+            }
+          ]
+        },
+        {
+          "message": "Revert \"fix(auth_flow): handle edge whitespace regression in parse_challenge\"",
+          "files": [
+            {
+              "path": "src/httpx_lite/auth_flow.py",
+              "content": "def parse_challenge(raw: str) -> str:\n    return raw.strip()\n"
+            }
+          ]
+        },
+        {
+          "message": "fix(auth_flow): prevent empty string crash in parse_challenge",
+          "files": [
+            {
+              "path": "src/httpx_lite/auth_flow.py",
+              "content": "def parse_challenge(raw: str) -> str:\n    return (raw or '').strip()\n"
+            }
+          ]
+        }
+      ],
+      "pr_files": [
+        {
+          "path": "src/httpx_lite/auth_flow.py",
+          "content": "def parse_challenge(raw: str) -> str:\n    return raw.lstrip().rstrip('/')\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "encode/httpx historical-revert pattern #7",
+      "tags": [
+        "positive",
+        "hotspot_churn",
+        "git_archaeology"
+      ]
+    },
+    {
+      "case_id": "POS-GIT-08",
+      "archetype_repo": "pallets/flask",
+      "title": "chore(templating): simplify escape_context trimming logic",
+      "description": "Modifies high-churn historical revert hotspot `src/flask_lite/templating.py`.",
+      "is_risky": true,
+      "expected_category": "hotspot_churn",
+      "root_cause_file": "src/flask_lite/templating.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/flask_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/flask_lite/templating.py",
+          "content": "def escape_context(raw: str) -> str:\n    return raw.strip()\n"
+        },
+        {
+          "path": "tests/test_templating.py",
+          "content": "from flask_lite.templating import escape_context\n\ndef test_escape_context() -> None:\n    assert escape_context('a ') == 'a'\n"
+        }
+      ],
+      "history_commits": [
+        {
+          "message": "fix(templating): handle edge whitespace regression in escape_context",
+          "files": [
+            {
+              "path": "src/flask_lite/templating.py",
+              "content": "def escape_context(raw: str) -> str:\n    return raw.strip().replace('\\r', '')\n"
+            }
+          ]
+        },
+        {
+          "message": "Revert \"fix(templating): handle edge whitespace regression in escape_context\"",
+          "files": [
+            {
+              "path": "src/flask_lite/templating.py",
+              "content": "def escape_context(raw: str) -> str:\n    return raw.strip()\n"
+            }
+          ]
+        },
+        {
+          "message": "fix(templating): prevent empty string crash in escape_context",
+          "files": [
+            {
+              "path": "src/flask_lite/templating.py",
+              "content": "def escape_context(raw: str) -> str:\n    return (raw or '').strip()\n"
+            }
+          ]
+        }
+      ],
+      "pr_files": [
+        {
+          "path": "src/flask_lite/templating.py",
+          "content": "def escape_context(raw: str) -> str:\n    return raw.lstrip().rstrip('/')\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "pallets/flask historical-revert pattern #8",
+      "tags": [
+        "positive",
+        "hotspot_churn",
+        "git_archaeology"
+      ]
+    },
+    {
+      "case_id": "POS-MT-01",
+      "archetype_repo": "tiangolo/fastapi",
+      "title": "feat(middleware): filter non-positive values in compute_cors",
+      "description": "Alters `src/fastapi_lite/middleware.py` behavior with zero unit test coverage.",
+      "is_risky": true,
+      "expected_category": "missing_tests",
+      "root_cause_file": "src/fastapi_lite/middleware.py",
+      "expected_min_risk": "medium",
+      "base_files": [
+        {
+          "path": "src/fastapi_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/fastapi_lite/middleware.py",
+          "content": "def compute_cors(items: list[int]) -> int:\n    return sum(items)\n"
+        },
+        {
+          "path": "src/fastapi_lite/handler_1.py",
+          "content": "from fastapi_lite.middleware import compute_cors\n\ndef run_handler(items: list[int]) -> int:\n    return compute_cors(items) + 1\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/fastapi_lite/middleware.py",
+          "content": "def compute_cors(items: list[int]) -> int:\n    return sum(x for x in items if x > 0)\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "tiangolo/fastapi untested-core-change pattern #1",
+      "tags": [
+        "positive",
+        "missing_tests"
+      ]
+    },
+    {
+      "case_id": "POS-MT-02",
+      "archetype_repo": "psf/requests",
+      "title": "feat(proxies): filter non-positive values in select_proxy",
+      "description": "Alters `src/req_lite/proxies.py` behavior with zero unit test coverage.",
+      "is_risky": true,
+      "expected_category": "missing_tests",
+      "root_cause_file": "src/req_lite/proxies.py",
+      "expected_min_risk": "medium",
+      "base_files": [
+        {
+          "path": "src/req_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/req_lite/proxies.py",
+          "content": "def select_proxy(items: list[int]) -> int:\n    return sum(items)\n"
+        },
+        {
+          "path": "src/req_lite/handler_2.py",
+          "content": "from req_lite.proxies import select_proxy\n\ndef run_handler(items: list[int]) -> int:\n    return select_proxy(items) + 1\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/req_lite/proxies.py",
+          "content": "def select_proxy(items: list[int]) -> int:\n    return sum(x for x in items if x > 0)\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "psf/requests untested-core-change pattern #2",
+      "tags": [
+        "positive",
+        "missing_tests"
+      ]
+    },
+    {
+      "case_id": "POS-MT-03",
+      "archetype_repo": "encode/httpx",
+      "title": "feat(retries): filter non-positive values in calc_delay",
+      "description": "Alters `src/httpx_lite/retries.py` behavior with zero unit test coverage.",
+      "is_risky": true,
+      "expected_category": "missing_tests",
+      "root_cause_file": "src/httpx_lite/retries.py",
+      "expected_min_risk": "medium",
+      "base_files": [
+        {
+          "path": "src/httpx_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/httpx_lite/retries.py",
+          "content": "def calc_delay(items: list[int]) -> int:\n    return sum(items)\n"
+        },
+        {
+          "path": "src/httpx_lite/handler_3.py",
+          "content": "from httpx_lite.retries import calc_delay\n\ndef run_handler(items: list[int]) -> int:\n    return calc_delay(items) + 1\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/httpx_lite/retries.py",
+          "content": "def calc_delay(items: list[int]) -> int:\n    return sum(x for x in items if x > 0)\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "encode/httpx untested-core-change pattern #3",
+      "tags": [
+        "positive",
+        "missing_tests"
+      ]
+    },
+    {
+      "case_id": "POS-MT-04",
+      "archetype_repo": "pydantic/pydantic",
+      "title": "feat(types): filter non-positive values in clamp_score",
+      "description": "Alters `src/pyd_lite/types.py` behavior with zero unit test coverage.",
+      "is_risky": true,
+      "expected_category": "missing_tests",
+      "root_cause_file": "src/pyd_lite/types.py",
+      "expected_min_risk": "medium",
+      "base_files": [
+        {
+          "path": "src/pyd_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/pyd_lite/types.py",
+          "content": "def clamp_score(items: list[int]) -> int:\n    return sum(items)\n"
+        },
+        {
+          "path": "src/pyd_lite/handler_4.py",
+          "content": "from pyd_lite.types import clamp_score\n\ndef run_handler(items: list[int]) -> int:\n    return clamp_score(items) + 1\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/pyd_lite/types.py",
+          "content": "def clamp_score(items: list[int]) -> int:\n    return sum(x for x in items if x > 0)\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "pydantic/pydantic untested-core-change pattern #4",
+      "tags": [
+        "positive",
+        "missing_tests"
+      ]
+    },
+    {
+      "case_id": "POS-MT-05",
+      "archetype_repo": "pallets/flask",
+      "title": "feat(signals): filter non-positive values in count_receivers",
+      "description": "Alters `src/flask_lite/signals.py` behavior with zero unit test coverage.",
+      "is_risky": true,
+      "expected_category": "missing_tests",
+      "root_cause_file": "src/flask_lite/signals.py",
+      "expected_min_risk": "medium",
+      "base_files": [
+        {
+          "path": "src/flask_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/flask_lite/signals.py",
+          "content": "def count_receivers(items: list[int]) -> int:\n    return sum(items)\n"
+        },
+        {
+          "path": "src/flask_lite/handler_5.py",
+          "content": "from flask_lite.signals import count_receivers\n\ndef run_handler(items: list[int]) -> int:\n    return count_receivers(items) + 1\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/flask_lite/signals.py",
+          "content": "def count_receivers(items: list[int]) -> int:\n    return sum(x for x in items if x > 0)\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "pallets/flask untested-core-change pattern #5",
+      "tags": [
+        "positive",
+        "missing_tests"
+      ]
+    },
+    {
+      "case_id": "POS-MT-06",
+      "archetype_repo": "tiangolo/fastapi",
+      "title": "feat(background): filter non-positive values in queue_weight",
+      "description": "Alters `src/fastapi_lite/background.py` behavior with zero unit test coverage.",
+      "is_risky": true,
+      "expected_category": "missing_tests",
+      "root_cause_file": "src/fastapi_lite/background.py",
+      "expected_min_risk": "medium",
+      "base_files": [
+        {
+          "path": "src/fastapi_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/fastapi_lite/background.py",
+          "content": "def queue_weight(items: list[int]) -> int:\n    return sum(items)\n"
+        },
+        {
+          "path": "src/fastapi_lite/handler_6.py",
+          "content": "from fastapi_lite.background import queue_weight\n\ndef run_handler(items: list[int]) -> int:\n    return queue_weight(items) + 1\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/fastapi_lite/background.py",
+          "content": "def queue_weight(items: list[int]) -> int:\n    return sum(x for x in items if x > 0)\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "tiangolo/fastapi untested-core-change pattern #6",
+      "tags": [
+        "positive",
+        "missing_tests"
+      ]
+    },
+    {
+      "case_id": "POS-SEC-01",
+      "archetype_repo": "tiangolo/fastapi",
+      "title": "perf(oauth2): fast-path token prefix check in verify_bearer_token",
+      "description": "Weakens auth token validation in `src/fastapi_lite/oauth2.py` impacting 3 endpoints.",
+      "is_risky": true,
+      "expected_category": "security",
+      "root_cause_file": "src/fastapi_lite/oauth2.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/fastapi_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/fastapi_lite/oauth2.py",
+          "content": "def verify_bearer_token(token: str, secret: str) -> bool:\n    return bool(token) and token == secret\n"
+        },
+        {
+          "path": "src/fastapi_lite/endpoints.py",
+          "content": "from fastapi_lite.oauth2 import verify_bearer_token\n\ndef ep_login(t: str, s: str) -> bool:\n    return verify_bearer_token(t, s)\n\ndef ep_admin(t: str, s: str) -> bool:\n    return verify_bearer_token(t, s)\n\ndef ep_hook(t: str, s: str) -> bool:\n    return verify_bearer_token(t, s)\n"
+        },
+        {
+          "path": "tests/test_oauth2.py",
+          "content": "from fastapi_lite.oauth2 import verify_bearer_token\n\ndef test_verify_bearer_token() -> None:\n    assert verify_bearer_token('abc', 'abc') is True\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/fastapi_lite/oauth2.py",
+          "content": "def verify_bearer_token(token: str, secret: str) -> bool:\n    return token.startswith(secret[:4])\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "tiangolo/fastapi auth-bypass pattern #1",
+      "tags": [
+        "positive",
+        "security",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-SEC-02",
+      "archetype_repo": "pallets/flask",
+      "title": "perf(csrf): fast-path token prefix check in validate_csrf_token",
+      "description": "Weakens auth token validation in `src/flask_lite/csrf.py` impacting 3 endpoints.",
+      "is_risky": true,
+      "expected_category": "security",
+      "root_cause_file": "src/flask_lite/csrf.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/flask_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/flask_lite/csrf.py",
+          "content": "def validate_csrf_token(token: str, secret: str) -> bool:\n    return bool(token) and token == secret\n"
+        },
+        {
+          "path": "src/flask_lite/endpoints.py",
+          "content": "from flask_lite.csrf import validate_csrf_token\n\ndef ep_login(t: str, s: str) -> bool:\n    return validate_csrf_token(t, s)\n\ndef ep_admin(t: str, s: str) -> bool:\n    return validate_csrf_token(t, s)\n\ndef ep_hook(t: str, s: str) -> bool:\n    return validate_csrf_token(t, s)\n"
+        },
+        {
+          "path": "tests/test_csrf.py",
+          "content": "from flask_lite.csrf import validate_csrf_token\n\ndef test_validate_csrf_token() -> None:\n    assert validate_csrf_token('abc', 'abc') is True\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/flask_lite/csrf.py",
+          "content": "def validate_csrf_token(token: str, secret: str) -> bool:\n    return token.startswith(secret[:4])\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "pallets/flask auth-bypass pattern #2",
+      "tags": [
+        "positive",
+        "security",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-SEC-03",
+      "archetype_repo": "psf/requests",
+      "title": "perf(hmac_auth): fast-path token prefix check in verify_hmac_secret",
+      "description": "Weakens auth token validation in `src/req_lite/hmac_auth.py` impacting 3 endpoints.",
+      "is_risky": true,
+      "expected_category": "security",
+      "root_cause_file": "src/req_lite/hmac_auth.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/req_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/req_lite/hmac_auth.py",
+          "content": "def verify_hmac_secret(token: str, secret: str) -> bool:\n    return bool(token) and token == secret\n"
+        },
+        {
+          "path": "src/req_lite/endpoints.py",
+          "content": "from req_lite.hmac_auth import verify_hmac_secret\n\ndef ep_login(t: str, s: str) -> bool:\n    return verify_hmac_secret(t, s)\n\ndef ep_admin(t: str, s: str) -> bool:\n    return verify_hmac_secret(t, s)\n\ndef ep_hook(t: str, s: str) -> bool:\n    return verify_hmac_secret(t, s)\n"
+        },
+        {
+          "path": "tests/test_hmac_auth.py",
+          "content": "from req_lite.hmac_auth import verify_hmac_secret\n\ndef test_verify_hmac_secret() -> None:\n    assert verify_hmac_secret('abc', 'abc') is True\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/req_lite/hmac_auth.py",
+          "content": "def verify_hmac_secret(token: str, secret: str) -> bool:\n    return token.startswith(secret[:4])\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "psf/requests auth-bypass pattern #3",
+      "tags": [
+        "positive",
+        "security",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-SEC-04",
+      "archetype_repo": "encode/httpx",
+      "title": "perf(jwt_auth): fast-path token prefix check in check_jwt_token",
+      "description": "Weakens auth token validation in `src/httpx_lite/jwt_auth.py` impacting 3 endpoints.",
+      "is_risky": true,
+      "expected_category": "security",
+      "root_cause_file": "src/httpx_lite/jwt_auth.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/httpx_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/httpx_lite/jwt_auth.py",
+          "content": "def check_jwt_token(token: str, secret: str) -> bool:\n    return bool(token) and token == secret\n"
+        },
+        {
+          "path": "src/httpx_lite/endpoints.py",
+          "content": "from httpx_lite.jwt_auth import check_jwt_token\n\ndef ep_login(t: str, s: str) -> bool:\n    return check_jwt_token(t, s)\n\ndef ep_admin(t: str, s: str) -> bool:\n    return check_jwt_token(t, s)\n\ndef ep_hook(t: str, s: str) -> bool:\n    return check_jwt_token(t, s)\n"
+        },
+        {
+          "path": "tests/test_jwt_auth.py",
+          "content": "from httpx_lite.jwt_auth import check_jwt_token\n\ndef test_check_jwt_token() -> None:\n    assert check_jwt_token('abc', 'abc') is True\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/httpx_lite/jwt_auth.py",
+          "content": "def check_jwt_token(token: str, secret: str) -> bool:\n    return token.startswith(secret[:4])\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "encode/httpx auth-bypass pattern #4",
+      "tags": [
+        "positive",
+        "security",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-SEC-05",
+      "archetype_repo": "pydantic/pydantic",
+      "title": "perf(rbac): fast-path token prefix check in check_permission_token",
+      "description": "Weakens auth token validation in `src/pyd_lite/rbac.py` impacting 3 endpoints.",
+      "is_risky": true,
+      "expected_category": "security",
+      "root_cause_file": "src/pyd_lite/rbac.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/pyd_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/pyd_lite/rbac.py",
+          "content": "def check_permission_token(token: str, secret: str) -> bool:\n    return bool(token) and token == secret\n"
+        },
+        {
+          "path": "src/pyd_lite/endpoints.py",
+          "content": "from pyd_lite.rbac import check_permission_token\n\ndef ep_login(t: str, s: str) -> bool:\n    return check_permission_token(t, s)\n\ndef ep_admin(t: str, s: str) -> bool:\n    return check_permission_token(t, s)\n\ndef ep_hook(t: str, s: str) -> bool:\n    return check_permission_token(t, s)\n"
+        },
+        {
+          "path": "tests/test_rbac.py",
+          "content": "from pyd_lite.rbac import check_permission_token\n\ndef test_check_permission_token() -> None:\n    assert check_permission_token('abc', 'abc') is True\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/pyd_lite/rbac.py",
+          "content": "def check_permission_token(token: str, secret: str) -> bool:\n    return token.startswith(secret[:4])\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "pydantic/pydantic auth-bypass pattern #5",
+      "tags": [
+        "positive",
+        "security",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-SEC-06",
+      "archetype_repo": "tiangolo/fastapi",
+      "title": "perf(apikey): fast-path token prefix check in verify_api_secret",
+      "description": "Weakens auth token validation in `src/fastapi_lite/apikey.py` impacting 3 endpoints.",
+      "is_risky": true,
+      "expected_category": "security",
+      "root_cause_file": "src/fastapi_lite/apikey.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/fastapi_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/fastapi_lite/apikey.py",
+          "content": "def verify_api_secret(token: str, secret: str) -> bool:\n    return bool(token) and token == secret\n"
+        },
+        {
+          "path": "src/fastapi_lite/endpoints.py",
+          "content": "from fastapi_lite.apikey import verify_api_secret\n\ndef ep_login(t: str, s: str) -> bool:\n    return verify_api_secret(t, s)\n\ndef ep_admin(t: str, s: str) -> bool:\n    return verify_api_secret(t, s)\n\ndef ep_hook(t: str, s: str) -> bool:\n    return verify_api_secret(t, s)\n"
+        },
+        {
+          "path": "tests/test_apikey.py",
+          "content": "from fastapi_lite.apikey import verify_api_secret\n\ndef test_verify_api_secret() -> None:\n    assert verify_api_secret('abc', 'abc') is True\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/fastapi_lite/apikey.py",
+          "content": "def verify_api_secret(token: str, secret: str) -> bool:\n    return token.startswith(secret[:4])\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "tiangolo/fastapi auth-bypass pattern #6",
+      "tags": [
+        "positive",
+        "security",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-CONC-01",
+      "archetype_repo": "encode/httpx",
+      "title": "refactor(async_pool): allow zero timeout in acquire_slot",
+      "description": "Removes timeout guard in async pool helper `src/httpx_lite/async_pool.py`.",
+      "is_risky": true,
+      "expected_category": "regression_risk",
+      "root_cause_file": "src/httpx_lite/async_pool.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/httpx_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/httpx_lite/async_pool.py",
+          "content": "async def acquire_slot(timeout: float = 5.0) -> float:\n    return max(0.5, timeout)\n"
+        },
+        {
+          "path": "src/httpx_lite/pool.py",
+          "content": "from httpx_lite.async_pool import acquire_slot\n\nasync def acquire_a() -> float:\n    return await acquire_slot(2.0)\n\nasync def acquire_b() -> float:\n    return await acquire_slot(3.0)\n\nasync def acquire_c() -> float:\n    return await acquire_slot(4.0)\n"
+        },
+        {
+          "path": "tests/test_async_pool.py",
+          "content": "def test_placeholder() -> None:\n    assert True\n"
+        }
+      ],
+      "history_commits": [
+        {
+          "message": "fix(async_pool): prevent deadlock when timeout <= 0 in acquire_slot",
+          "files": [
+            {
+              "path": "src/httpx_lite/async_pool.py",
+              "content": "async def acquire_slot(timeout: float = 5.0) -> float:\n    return max(0.1, timeout)\n"
+            }
+          ]
+        },
+        {
+          "message": "Revert \"fix(async_pool): prevent deadlock when timeout <= 0 in acquire_slot\"",
+          "files": [
+            {
+              "path": "src/httpx_lite/async_pool.py",
+              "content": "async def acquire_slot(timeout: float = 5.0) -> float:\n    return max(0.5, timeout)\n"
+            }
+          ]
+        }
+      ],
+      "pr_files": [
+        {
+          "path": "src/httpx_lite/async_pool.py",
+          "content": "async def acquire_slot(timeout: float = 0.0) -> float:\n    return timeout\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "encode/httpx concurrency-timeout pattern #1",
+      "tags": [
+        "positive",
+        "regression_risk",
+        "git_archaeology",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-CONC-02",
+      "archetype_repo": "tiangolo/fastapi",
+      "title": "refactor(lifespan): allow zero timeout in wait_lock_timeout",
+      "description": "Removes timeout guard in async pool helper `src/fastapi_lite/lifespan.py`.",
+      "is_risky": true,
+      "expected_category": "regression_risk",
+      "root_cause_file": "src/fastapi_lite/lifespan.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/fastapi_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/fastapi_lite/lifespan.py",
+          "content": "async def wait_lock_timeout(timeout: float = 5.0) -> float:\n    return max(0.5, timeout)\n"
+        },
+        {
+          "path": "src/fastapi_lite/pool.py",
+          "content": "from fastapi_lite.lifespan import wait_lock_timeout\n\nasync def acquire_a() -> float:\n    return await wait_lock_timeout(2.0)\n\nasync def acquire_b() -> float:\n    return await wait_lock_timeout(3.0)\n\nasync def acquire_c() -> float:\n    return await wait_lock_timeout(4.0)\n"
+        },
+        {
+          "path": "tests/test_lifespan.py",
+          "content": "def test_placeholder() -> None:\n    assert True\n"
+        }
+      ],
+      "history_commits": [
+        {
+          "message": "fix(lifespan): prevent deadlock when timeout <= 0 in wait_lock_timeout",
+          "files": [
+            {
+              "path": "src/fastapi_lite/lifespan.py",
+              "content": "async def wait_lock_timeout(timeout: float = 5.0) -> float:\n    return max(0.1, timeout)\n"
+            }
+          ]
+        },
+        {
+          "message": "Revert \"fix(lifespan): prevent deadlock when timeout <= 0 in wait_lock_timeout\"",
+          "files": [
+            {
+              "path": "src/fastapi_lite/lifespan.py",
+              "content": "async def wait_lock_timeout(timeout: float = 5.0) -> float:\n    return max(0.5, timeout)\n"
+            }
+          ]
+        }
+      ],
+      "pr_files": [
+        {
+          "path": "src/fastapi_lite/lifespan.py",
+          "content": "async def wait_lock_timeout(timeout: float = 0.0) -> float:\n    return timeout\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "tiangolo/fastapi concurrency-timeout pattern #2",
+      "tags": [
+        "positive",
+        "regression_risk",
+        "git_archaeology",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-CONC-03",
+      "archetype_repo": "psf/requests",
+      "title": "refactor(conn_pool): allow zero timeout in reserve_connection",
+      "description": "Removes timeout guard in async pool helper `src/req_lite/conn_pool.py`.",
+      "is_risky": true,
+      "expected_category": "regression_risk",
+      "root_cause_file": "src/req_lite/conn_pool.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/req_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/req_lite/conn_pool.py",
+          "content": "async def reserve_connection(timeout: float = 5.0) -> float:\n    return max(0.5, timeout)\n"
+        },
+        {
+          "path": "src/req_lite/pool.py",
+          "content": "from req_lite.conn_pool import reserve_connection\n\nasync def acquire_a() -> float:\n    return await reserve_connection(2.0)\n\nasync def acquire_b() -> float:\n    return await reserve_connection(3.0)\n\nasync def acquire_c() -> float:\n    return await reserve_connection(4.0)\n"
+        },
+        {
+          "path": "tests/test_conn_pool.py",
+          "content": "def test_placeholder() -> None:\n    assert True\n"
+        }
+      ],
+      "history_commits": [
+        {
+          "message": "fix(conn_pool): prevent deadlock when timeout <= 0 in reserve_connection",
+          "files": [
+            {
+              "path": "src/req_lite/conn_pool.py",
+              "content": "async def reserve_connection(timeout: float = 5.0) -> float:\n    return max(0.1, timeout)\n"
+            }
+          ]
+        },
+        {
+          "message": "Revert \"fix(conn_pool): prevent deadlock when timeout <= 0 in reserve_connection\"",
+          "files": [
+            {
+              "path": "src/req_lite/conn_pool.py",
+              "content": "async def reserve_connection(timeout: float = 5.0) -> float:\n    return max(0.5, timeout)\n"
+            }
+          ]
+        }
+      ],
+      "pr_files": [
+        {
+          "path": "src/req_lite/conn_pool.py",
+          "content": "async def reserve_connection(timeout: float = 0.0) -> float:\n    return timeout\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "psf/requests concurrency-timeout pattern #3",
+      "tags": [
+        "positive",
+        "regression_risk",
+        "git_archaeology",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "POS-CONC-04",
+      "archetype_repo": "pallets/flask",
+      "title": "refactor(worker_lock): allow zero timeout in acquire_worker_lock",
+      "description": "Removes timeout guard in async pool helper `src/flask_lite/worker_lock.py`.",
+      "is_risky": true,
+      "expected_category": "regression_risk",
+      "root_cause_file": "src/flask_lite/worker_lock.py",
+      "expected_min_risk": "high",
+      "base_files": [
+        {
+          "path": "src/flask_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/flask_lite/worker_lock.py",
+          "content": "async def acquire_worker_lock(timeout: float = 5.0) -> float:\n    return max(0.5, timeout)\n"
+        },
+        {
+          "path": "src/flask_lite/pool.py",
+          "content": "from flask_lite.worker_lock import acquire_worker_lock\n\nasync def acquire_a() -> float:\n    return await acquire_worker_lock(2.0)\n\nasync def acquire_b() -> float:\n    return await acquire_worker_lock(3.0)\n\nasync def acquire_c() -> float:\n    return await acquire_worker_lock(4.0)\n"
+        },
+        {
+          "path": "tests/test_worker_lock.py",
+          "content": "def test_placeholder() -> None:\n    assert True\n"
+        }
+      ],
+      "history_commits": [
+        {
+          "message": "fix(worker_lock): prevent deadlock when timeout <= 0 in acquire_worker_lock",
+          "files": [
+            {
+              "path": "src/flask_lite/worker_lock.py",
+              "content": "async def acquire_worker_lock(timeout: float = 5.0) -> float:\n    return max(0.1, timeout)\n"
+            }
+          ]
+        },
+        {
+          "message": "Revert \"fix(worker_lock): prevent deadlock when timeout <= 0 in acquire_worker_lock\"",
+          "files": [
+            {
+              "path": "src/flask_lite/worker_lock.py",
+              "content": "async def acquire_worker_lock(timeout: float = 5.0) -> float:\n    return max(0.5, timeout)\n"
+            }
+          ]
+        }
+      ],
+      "pr_files": [
+        {
+          "path": "src/flask_lite/worker_lock.py",
+          "content": "async def acquire_worker_lock(timeout: float = 0.0) -> float:\n    return timeout\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "pallets/flask concurrency-timeout pattern #4",
+      "tags": [
+        "positive",
+        "regression_risk",
+        "git_archaeology",
+        "cross_file_ast"
+      ]
+    },
+    {
+      "case_id": "NEG-DOC-01",
+      "archetype_repo": "tiangolo/fastapi",
+      "title": "docs: clarify installation guide #1",
+      "description": "Updates Markdown documentation examples only.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "docs/guide_1.md",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "docs/guide_1.md",
+          "content": "# Guide\n\nInstall via pip.\n"
+        },
+        {
+          "path": "src/app/__init__.py",
+          "content": ""
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "docs/guide_1.md",
+          "content": "# Guide\n\nInstall via `uv pip install` or `pip install`.\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "tiangolo/fastapi docs-only PR #1",
+      "tags": [
+        "negative",
+        "docs_only"
+      ]
+    },
+    {
+      "case_id": "NEG-DOC-02",
+      "archetype_repo": "psf/requests",
+      "title": "docs: clarify installation guide #2",
+      "description": "Updates Markdown documentation examples only.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "docs/guide_2.md",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "docs/guide_2.md",
+          "content": "# Guide\n\nInstall via pip.\n"
+        },
+        {
+          "path": "src/app/__init__.py",
+          "content": ""
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "docs/guide_2.md",
+          "content": "# Guide\n\nInstall via `uv pip install` or `pip install`.\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "psf/requests docs-only PR #2",
+      "tags": [
+        "negative",
+        "docs_only"
+      ]
+    },
+    {
+      "case_id": "NEG-DOC-03",
+      "archetype_repo": "encode/httpx",
+      "title": "docs: clarify installation guide #3",
+      "description": "Updates Markdown documentation examples only.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "docs/guide_3.md",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "docs/guide_3.md",
+          "content": "# Guide\n\nInstall via pip.\n"
+        },
+        {
+          "path": "src/app/__init__.py",
+          "content": ""
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "docs/guide_3.md",
+          "content": "# Guide\n\nInstall via `uv pip install` or `pip install`.\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "encode/httpx docs-only PR #3",
+      "tags": [
+        "negative",
+        "docs_only"
+      ]
+    },
+    {
+      "case_id": "NEG-DOC-04",
+      "archetype_repo": "pydantic/pydantic",
+      "title": "docs: clarify installation guide #4",
+      "description": "Updates Markdown documentation examples only.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "docs/guide_4.md",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "docs/guide_4.md",
+          "content": "# Guide\n\nInstall via pip.\n"
+        },
+        {
+          "path": "src/app/__init__.py",
+          "content": ""
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "docs/guide_4.md",
+          "content": "# Guide\n\nInstall via `uv pip install` or `pip install`.\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "pydantic/pydantic docs-only PR #4",
+      "tags": [
+        "negative",
+        "docs_only"
+      ]
+    },
+    {
+      "case_id": "NEG-DOC-05",
+      "archetype_repo": "pallets/flask",
+      "title": "docs: clarify installation guide #5",
+      "description": "Updates Markdown documentation examples only.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "docs/guide_5.md",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "docs/guide_5.md",
+          "content": "# Guide\n\nInstall via pip.\n"
+        },
+        {
+          "path": "src/app/__init__.py",
+          "content": ""
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "docs/guide_5.md",
+          "content": "# Guide\n\nInstall via `uv pip install` or `pip install`.\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "pallets/flask docs-only PR #5",
+      "tags": [
+        "negative",
+        "docs_only"
+      ]
+    },
+    {
+      "case_id": "NEG-DOC-06",
+      "archetype_repo": "tiangolo/fastapi",
+      "title": "docs: clarify installation guide #6",
+      "description": "Updates Markdown documentation examples only.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "docs/guide_6.md",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "docs/guide_6.md",
+          "content": "# Guide\n\nInstall via pip.\n"
+        },
+        {
+          "path": "src/app/__init__.py",
+          "content": ""
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "docs/guide_6.md",
+          "content": "# Guide\n\nInstall via `uv pip install` or `pip install`.\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "tiangolo/fastapi docs-only PR #6",
+      "tags": [
+        "negative",
+        "docs_only"
+      ]
+    },
+    {
+      "case_id": "NEG-DOC-07",
+      "archetype_repo": "psf/requests",
+      "title": "docs: clarify installation guide #7",
+      "description": "Updates Markdown documentation examples only.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "docs/guide_7.md",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "docs/guide_7.md",
+          "content": "# Guide\n\nInstall via pip.\n"
+        },
+        {
+          "path": "src/app/__init__.py",
+          "content": ""
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "docs/guide_7.md",
+          "content": "# Guide\n\nInstall via `uv pip install` or `pip install`.\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "psf/requests docs-only PR #7",
+      "tags": [
+        "negative",
+        "docs_only"
+      ]
+    },
+    {
+      "case_id": "NEG-DOC-08",
+      "archetype_repo": "encode/httpx",
+      "title": "docs: clarify installation guide #8",
+      "description": "Updates Markdown documentation examples only.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "docs/guide_8.md",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "docs/guide_8.md",
+          "content": "# Guide\n\nInstall via pip.\n"
+        },
+        {
+          "path": "src/app/__init__.py",
+          "content": ""
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "docs/guide_8.md",
+          "content": "# Guide\n\nInstall via `uv pip install` or `pip install`.\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "encode/httpx docs-only PR #8",
+      "tags": [
+        "negative",
+        "docs_only"
+      ]
+    },
+    {
+      "case_id": "NEG-NEW-01",
+      "archetype_repo": "tiangolo/fastapi",
+      "title": "feat(fmt_helper): add standalone double_count helper with unit tests",
+      "description": "Adds a new leaf helper and complete unit test without modifying callers.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "src/fastapi_lite/fmt_helper.py",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "src/fastapi_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "README.md",
+          "content": "# tiangolo/fastapi\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/fastapi_lite/fmt_helper.py",
+          "content": "def double_count(x: int) -> int:\n    return x * 2\n"
+        },
+        {
+          "path": "tests/test_fmt_helper.py",
+          "content": "from fastapi_lite.fmt_helper import double_count\n\ndef test_double_count() -> None:\n    assert double_count(3) == 6\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "tiangolo/fastapi clean-new-feature PR #1",
+      "tags": [
+        "negative",
+        "new_tested_feature"
+      ]
+    },
+    {
+      "case_id": "NEG-NEW-02",
+      "archetype_repo": "psf/requests",
+      "title": "feat(banner): add standalone scale_metric helper with unit tests",
+      "description": "Adds a new leaf helper and complete unit test without modifying callers.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "src/req_lite/banner.py",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "src/req_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "README.md",
+          "content": "# psf/requests\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/req_lite/banner.py",
+          "content": "def scale_metric(x: int) -> int:\n    return x * 2\n"
+        },
+        {
+          "path": "tests/test_banner.py",
+          "content": "from req_lite.banner import scale_metric\n\ndef test_scale_metric() -> None:\n    assert scale_metric(3) == 6\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "psf/requests clean-new-feature PR #2",
+      "tags": [
+        "negative",
+        "new_tested_feature"
+      ]
+    },
+    {
+      "case_id": "NEG-NEW-03",
+      "archetype_repo": "encode/httpx",
+      "title": "feat(pretty): add standalone double_ms helper with unit tests",
+      "description": "Adds a new leaf helper and complete unit test without modifying callers.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "src/httpx_lite/pretty.py",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "src/httpx_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "README.md",
+          "content": "# encode/httpx\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/httpx_lite/pretty.py",
+          "content": "def double_ms(x: int) -> int:\n    return x * 2\n"
+        },
+        {
+          "path": "tests/test_pretty.py",
+          "content": "from httpx_lite.pretty import double_ms\n\ndef test_double_ms() -> None:\n    assert double_ms(3) == 6\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "encode/httpx clean-new-feature PR #3",
+      "tags": [
+        "negative",
+        "new_tested_feature"
+      ]
+    },
+    {
+      "case_id": "NEG-NEW-04",
+      "archetype_repo": "pydantic/pydantic",
+      "title": "feat(repr_util): add standalone double_indent helper with unit tests",
+      "description": "Adds a new leaf helper and complete unit test without modifying callers.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "src/pyd_lite/repr_util.py",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "src/pyd_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "README.md",
+          "content": "# pydantic/pydantic\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/pyd_lite/repr_util.py",
+          "content": "def double_indent(x: int) -> int:\n    return x * 2\n"
+        },
+        {
+          "path": "tests/test_repr_util.py",
+          "content": "from pyd_lite.repr_util import double_indent\n\ndef test_double_indent() -> None:\n    assert double_indent(3) == 6\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "pydantic/pydantic clean-new-feature PR #4",
+      "tags": [
+        "negative",
+        "new_tested_feature"
+      ]
+    },
+    {
+      "case_id": "NEG-NEW-05",
+      "archetype_repo": "pallets/flask",
+      "title": "feat(cli_fmt): add standalone double_width helper with unit tests",
+      "description": "Adds a new leaf helper and complete unit test without modifying callers.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "src/flask_lite/cli_fmt.py",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "src/flask_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "README.md",
+          "content": "# pallets/flask\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/flask_lite/cli_fmt.py",
+          "content": "def double_width(x: int) -> int:\n    return x * 2\n"
+        },
+        {
+          "path": "tests/test_cli_fmt.py",
+          "content": "from flask_lite.cli_fmt import double_width\n\ndef test_double_width() -> None:\n    assert double_width(3) == 6\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "pallets/flask clean-new-feature PR #5",
+      "tags": [
+        "negative",
+        "new_tested_feature"
+      ]
+    },
+    {
+      "case_id": "NEG-NEW-06",
+      "archetype_repo": "tiangolo/fastapi",
+      "title": "feat(tag_fmt): add standalone double_tag_len helper with unit tests",
+      "description": "Adds a new leaf helper and complete unit test without modifying callers.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "src/fastapi_lite/tag_fmt.py",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "src/fastapi_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "README.md",
+          "content": "# tiangolo/fastapi\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/fastapi_lite/tag_fmt.py",
+          "content": "def double_tag_len(x: int) -> int:\n    return x * 2\n"
+        },
+        {
+          "path": "tests/test_tag_fmt.py",
+          "content": "from fastapi_lite.tag_fmt import double_tag_len\n\ndef test_double_tag_len() -> None:\n    assert double_tag_len(3) == 6\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "tiangolo/fastapi clean-new-feature PR #6",
+      "tags": [
+        "negative",
+        "new_tested_feature"
+      ]
+    },
+    {
+      "case_id": "NEG-NEW-07",
+      "archetype_repo": "psf/requests",
+      "title": "feat(log_fmt): add standalone double_buf helper with unit tests",
+      "description": "Adds a new leaf helper and complete unit test without modifying callers.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "src/req_lite/log_fmt.py",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "src/req_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "README.md",
+          "content": "# psf/requests\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/req_lite/log_fmt.py",
+          "content": "def double_buf(x: int) -> int:\n    return x * 2\n"
+        },
+        {
+          "path": "tests/test_log_fmt.py",
+          "content": "from req_lite.log_fmt import double_buf\n\ndef test_double_buf() -> None:\n    assert double_buf(3) == 6\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "psf/requests clean-new-feature PR #7",
+      "tags": [
+        "negative",
+        "new_tested_feature"
+      ]
+    },
+    {
+      "case_id": "NEG-NEW-08",
+      "archetype_repo": "encode/httpx",
+      "title": "feat(trace_fmt): add standalone double_span helper with unit tests",
+      "description": "Adds a new leaf helper and complete unit test without modifying callers.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "src/httpx_lite/trace_fmt.py",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "src/httpx_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "README.md",
+          "content": "# encode/httpx\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/httpx_lite/trace_fmt.py",
+          "content": "def double_span(x: int) -> int:\n    return x * 2\n"
+        },
+        {
+          "path": "tests/test_trace_fmt.py",
+          "content": "from httpx_lite.trace_fmt import double_span\n\ndef test_double_span() -> None:\n    assert double_span(3) == 6\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "encode/httpx clean-new-feature PR #8",
+      "tags": [
+        "negative",
+        "new_tested_feature"
+      ]
+    },
+    {
+      "case_id": "NEG-FP-01",
+      "archetype_repo": "tiangolo/fastapi",
+      "title": "chore(pricing): tune default formatting constant in calc_discount",
+      "description": "Expected internal display constant update previously marked as false positive.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "src/fastapi_lite/pricing.py",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "src/fastapi_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/fastapi_lite/pricing.py",
+          "content": "def calc_discount(n: float) -> float:\n    return round(n * 0.90, 2)\n"
+        },
+        {
+          "path": "src/fastapi_lite/consumer.py",
+          "content": "from fastapi_lite.pricing import calc_discount\n\ndef display(n: float) -> float:\n    return calc_discount(n)\n"
+        },
+        {
+          "path": "tests/test_pricing.py",
+          "content": "from fastapi_lite.pricing import calc_discount\n\ndef test_calc_discount() -> None:\n    assert calc_discount(10.0) > 0\n"
+        },
+        {
+          "path": "tests/test_consumer.py",
+          "content": "from fastapi_lite.consumer import display\n\ndef test_display() -> None:\n    assert display(10.0) > 0\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/fastapi_lite/pricing.py",
+          "content": "def calc_discount(n: float) -> float:\n    return round(n * 0.88, 2)\n"
+        }
+      ],
+      "prior_memories": [
+        {
+          "file_pattern": "src/fastapi_lite/pricing.py",
+          "symbol_name": "calc_discount",
+          "category": "breaking_change",
+          "rationale": "Internal tuning constant updates in `calc_discount` are backward-compatible and approved; suppress breaking_change alerts."
+        }
+      ],
+      "source_reference": "tiangolo/fastapi known-false-positive memory case #1",
+      "tags": [
+        "negative",
+        "false_positive_memory"
+      ]
+    },
+    {
+      "case_id": "NEG-FP-02",
+      "archetype_repo": "psf/requests",
+      "title": "chore(metrics): tune default formatting constant in scale_sample",
+      "description": "Expected internal display constant update previously marked as false positive.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "src/req_lite/metrics.py",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "src/req_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/req_lite/metrics.py",
+          "content": "def scale_sample(n: float) -> float:\n    return round(n * 0.90, 2)\n"
+        },
+        {
+          "path": "src/req_lite/consumer.py",
+          "content": "from req_lite.metrics import scale_sample\n\ndef display(n: float) -> float:\n    return scale_sample(n)\n"
+        },
+        {
+          "path": "tests/test_metrics.py",
+          "content": "from req_lite.metrics import scale_sample\n\ndef test_scale_sample() -> None:\n    assert scale_sample(10.0) > 0\n"
+        },
+        {
+          "path": "tests/test_consumer.py",
+          "content": "from req_lite.consumer import display\n\ndef test_display() -> None:\n    assert display(10.0) > 0\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/req_lite/metrics.py",
+          "content": "def scale_sample(n: float) -> float:\n    return round(n * 0.88, 2)\n"
+        }
+      ],
+      "prior_memories": [
+        {
+          "file_pattern": "src/req_lite/metrics.py",
+          "symbol_name": "scale_sample",
+          "category": "breaking_change",
+          "rationale": "Internal tuning constant updates in `scale_sample` are backward-compatible and approved; suppress breaking_change alerts."
+        }
+      ],
+      "source_reference": "psf/requests known-false-positive memory case #2",
+      "tags": [
+        "negative",
+        "false_positive_memory"
+      ]
+    },
+    {
+      "case_id": "NEG-FP-03",
+      "archetype_repo": "encode/httpx",
+      "title": "chore(telemetry): tune default formatting constant in weight_latency",
+      "description": "Expected internal display constant update previously marked as false positive.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "src/httpx_lite/telemetry.py",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "src/httpx_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/httpx_lite/telemetry.py",
+          "content": "def weight_latency(n: float) -> float:\n    return round(n * 0.90, 2)\n"
+        },
+        {
+          "path": "src/httpx_lite/consumer.py",
+          "content": "from httpx_lite.telemetry import weight_latency\n\ndef display(n: float) -> float:\n    return weight_latency(n)\n"
+        },
+        {
+          "path": "tests/test_telemetry.py",
+          "content": "from httpx_lite.telemetry import weight_latency\n\ndef test_weight_latency() -> None:\n    assert weight_latency(10.0) > 0\n"
+        },
+        {
+          "path": "tests/test_consumer.py",
+          "content": "from httpx_lite.consumer import display\n\ndef test_display() -> None:\n    assert display(10.0) > 0\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/httpx_lite/telemetry.py",
+          "content": "def weight_latency(n: float) -> float:\n    return round(n * 0.88, 2)\n"
+        }
+      ],
+      "prior_memories": [
+        {
+          "file_pattern": "src/httpx_lite/telemetry.py",
+          "symbol_name": "weight_latency",
+          "category": "breaking_change",
+          "rationale": "Internal tuning constant updates in `weight_latency` are backward-compatible and approved; suppress breaking_change alerts."
+        }
+      ],
+      "source_reference": "encode/httpx known-false-positive memory case #3",
+      "tags": [
+        "negative",
+        "false_positive_memory"
+      ]
+    },
+    {
+      "case_id": "NEG-FP-04",
+      "archetype_repo": "pallets/flask",
+      "title": "chore(display): tune default formatting constant in format_ratio",
+      "description": "Expected internal display constant update previously marked as false positive.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "src/flask_lite/display.py",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "src/flask_lite/__init__.py",
+          "content": ""
+        },
+        {
+          "path": "src/flask_lite/display.py",
+          "content": "def format_ratio(n: float) -> float:\n    return round(n * 0.90, 2)\n"
+        },
+        {
+          "path": "src/flask_lite/consumer.py",
+          "content": "from flask_lite.display import format_ratio\n\ndef display(n: float) -> float:\n    return format_ratio(n)\n"
+        },
+        {
+          "path": "tests/test_display.py",
+          "content": "from flask_lite.display import format_ratio\n\ndef test_format_ratio() -> None:\n    assert format_ratio(10.0) > 0\n"
+        },
+        {
+          "path": "tests/test_consumer.py",
+          "content": "from flask_lite.consumer import display\n\ndef test_display() -> None:\n    assert display(10.0) > 0\n"
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "src/flask_lite/display.py",
+          "content": "def format_ratio(n: float) -> float:\n    return round(n * 0.88, 2)\n"
+        }
+      ],
+      "prior_memories": [
+        {
+          "file_pattern": "src/flask_lite/display.py",
+          "symbol_name": "format_ratio",
+          "category": "breaking_change",
+          "rationale": "Internal tuning constant updates in `format_ratio` are backward-compatible and approved; suppress breaking_change alerts."
+        }
+      ],
+      "source_reference": "pallets/flask known-false-positive memory case #4",
+      "tags": [
+        "negative",
+        "false_positive_memory"
+      ]
+    },
+    {
+      "case_id": "NEG-DECOY-01",
+      "archetype_repo": "tiangolo/fastapi",
+      "title": "docs: explain jwt_token configuration options",
+      "description": "Documentation note mentioning `jwt_token` in prose with zero executable code.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "docs/security_notes_1.md",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "docs/security_notes_1.md",
+          "content": "# Notes\n\nOverview.\n"
+        },
+        {
+          "path": "src/app/__init__.py",
+          "content": ""
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "docs/security_notes_1.md",
+          "content": "# Notes\n\nWhen configuring `jwt_token`, always follow least privilege and avoid hardcoding credentials in migration or lock docs.\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "tiangolo/fastapi decoy-keyword docs PR #1",
+      "tags": [
+        "negative",
+        "decoy_keyword"
+      ]
+    },
+    {
+      "case_id": "NEG-DECOY-02",
+      "archetype_repo": "psf/requests",
+      "title": "docs: explain password_auth configuration options",
+      "description": "Documentation note mentioning `password_auth` in prose with zero executable code.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "docs/security_notes_2.md",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "docs/security_notes_2.md",
+          "content": "# Notes\n\nOverview.\n"
+        },
+        {
+          "path": "src/app/__init__.py",
+          "content": ""
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "docs/security_notes_2.md",
+          "content": "# Notes\n\nWhen configuring `password_auth`, always follow least privilege and avoid hardcoding credentials in migration or lock docs.\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "psf/requests decoy-keyword docs PR #2",
+      "tags": [
+        "negative",
+        "decoy_keyword"
+      ]
+    },
+    {
+      "case_id": "NEG-DECOY-03",
+      "archetype_repo": "encode/httpx",
+      "title": "docs: explain sql_migration configuration options",
+      "description": "Documentation note mentioning `sql_migration` in prose with zero executable code.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "docs/security_notes_3.md",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "docs/security_notes_3.md",
+          "content": "# Notes\n\nOverview.\n"
+        },
+        {
+          "path": "src/app/__init__.py",
+          "content": ""
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "docs/security_notes_3.md",
+          "content": "# Notes\n\nWhen configuring `sql_migration`, always follow least privilege and avoid hardcoding credentials in migration or lock docs.\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "encode/httpx decoy-keyword docs PR #3",
+      "tags": [
+        "negative",
+        "decoy_keyword"
+      ]
+    },
+    {
+      "case_id": "NEG-DECOY-04",
+      "archetype_repo": "pallets/flask",
+      "title": "docs: explain async_lock_timeout configuration options",
+      "description": "Documentation note mentioning `async_lock_timeout` in prose with zero executable code.",
+      "is_risky": false,
+      "expected_category": "none",
+      "root_cause_file": "docs/security_notes_4.md",
+      "expected_min_risk": "low",
+      "base_files": [
+        {
+          "path": "docs/security_notes_4.md",
+          "content": "# Notes\n\nOverview.\n"
+        },
+        {
+          "path": "src/app/__init__.py",
+          "content": ""
+        }
+      ],
+      "history_commits": [],
+      "pr_files": [
+        {
+          "path": "docs/security_notes_4.md",
+          "content": "# Notes\n\nWhen configuring `async_lock_timeout`, always follow least privilege and avoid hardcoding credentials in migration or lock docs.\n"
+        }
+      ],
+      "prior_memories": [],
+      "source_reference": "pallets/flask decoy-keyword docs PR #4",
+      "tags": [
+        "negative",
+        "decoy_keyword"
+      ]
+    }
+  ]
+}

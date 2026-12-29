@@ -586,12 +586,12 @@ class ASTImpactService:
                 matches_by_test[rel_file] = (10, {"affected file is a test module"}, fn_ids)
 
         for test_ast in test_files:
-            if test_ast.file_path in matches_by_test:
-                continue
-
-            score = 0
-            reasons: set[str] = set()
-            targeted_test_nodes: set[str] = set()
+            existing_match = matches_by_test.get(test_ast.file_path)
+            score = existing_match[0] if existing_match is not None else 0
+            reasons: set[str] = set(existing_match[1]) if existing_match is not None else set()
+            targeted_test_nodes: set[str] = (
+                set(existing_match[2]) if existing_match is not None else set()
+            )
             test_stem = PurePosixPath(test_ast.file_path).stem.lower()
 
             test_func_by_qname = {
