@@ -46,6 +46,7 @@ artifacts/
 # Frontend (reserved for M14)
 frontend/node_modules/
 frontend/dist/
+frontend/*.tsbuildinfo
 
 # IDEs & OS
 .vscode/

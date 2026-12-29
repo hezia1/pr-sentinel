@@ -116,7 +116,7 @@ uv run python scripts/verify_observability.py
 
 # M14：启动前后端全栈工作台（前端 http://127.0.0.1:5173 自动代理后端 http://127.0.0.1:8000）
 uv run pr-sentinel-api --host 127.0.0.1 --port 8000
-cd frontend && npm install && npm run dev
+cd frontend && npm install && npm test && npm run dev
 
 # 运行单元测试与代码质量检查
 uv run pytest -m "not integration"

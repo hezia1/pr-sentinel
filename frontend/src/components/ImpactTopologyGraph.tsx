@@ -8,12 +8,17 @@ import {
   type Edge,
   type Node,
 } from "@xyflow/react";
-import { FileCode2, GitFork, TestTube2, X } from "lucide-react";
+import { FileCode2, GitFork, LayoutGrid, TestTube2, X } from "lucide-react";
 import type {
   ImpactGraphEdge,
   ImpactGraphNode,
   RelatedTestItem,
 } from "../types/review";
+import {
+  applyDagreLayout,
+  NODE_WIDTH,
+  type LayoutDirection,
+} from "../utils/graphLayout";
 
 interface ImpactTopologyGraphProps {
   rawNodes: ImpactGraphNode[];
@@ -23,7 +28,7 @@ interface ImpactTopologyGraphProps {
   failedTestNodeIds?: string[];
 }
 
-interface InspectorItem {
+export interface InspectorItem {
   id: string;
   title: string;
   role: "changed" | "caller" | "test";
@@ -37,47 +42,287 @@ function getNodeVisualStyle(
   role: "changed" | "caller" | "test",
   testStatus?: "passed" | "failed" | "skipped",
 ) {
+  const base = {
+    borderRadius: "10px",
+    padding: "10px 12px",
+    width: NODE_WIDTH,
+    fontSize: "12px",
+  };
   if (role === "changed") {
     return {
+      ...base,
       background: "#2b1608",
       border: "1.5px solid #f97316",
       color: "#ffedd5",
-      borderRadius: "10px",
-      padding: "10px 12px",
-      width: 230,
-      fontSize: "12px",
     };
   }
   if (role === "caller") {
     return {
+      ...base,
       background: "#261d09",
       border: "1.5px solid #f59e0b",
       color: "#fef3c7",
-      borderRadius: "10px",
-      padding: "10px 12px",
-      width: 230,
-      fontSize: "12px",
     };
   }
   if (testStatus === "failed") {
     return {
+      ...base,
       background: "#2c0b14",
       border: "1.5px solid #f43f5e",
       color: "#ffe4e6",
-      borderRadius: "10px",
-      padding: "10px 12px",
-      width: 230,
-      fontSize: "12px",
     };
   }
   return {
+    ...base,
     background: "#06261d",
     border: "1.5px solid #10b981",
     color: "#d1fae5",
-    borderRadius: "10px",
-    padding: "10px 12px",
-    width: 230,
-    fontSize: "12px",
+  };
+}
+
+export function buildImpactGraphElements(params: {
+  rawNodes: ImpactGraphNode[];
+  rawEdges: ImpactGraphEdge[];
+  relatedTests: RelatedTestItem[];
+  sandboxStatus?: string;
+  failedTestNodeIds?: string[];
+  direction?: LayoutDirection;
+}): {
+  nodes: Node[];
+  edges: Edge[];
+  inspectorMap: Map<string, InspectorItem>;
+} {
+  const {
+    rawNodes,
+    rawEdges,
+    relatedTests,
+    sandboxStatus,
+    failedTestNodeIds = [],
+    direction = "LR",
+  } = params;
+
+  const changedList: ImpactGraphNode[] = [];
+  const callerList: ImpactGraphNode[] = [];
+  const testNodeList: ImpactGraphNode[] = [];
+
+  for (const item of rawNodes) {
+    if (
+      item.role === "target" ||
+      item.role === "changed" ||
+      item.depth === 0
+    ) {
+      changedList.push(item);
+    } else if (item.role === "test") {
+      testNodeList.push(item);
+    } else {
+      callerList.push(item);
+    }
+  }
+
+  const flowNodes: Node[] = [];
+  const flowEdges: Edge[] = [];
+  const details = new Map<string, InspectorItem>();
+
+  for (const n of changedList) {
+    const label = n.qualified_name || n.name || n.id;
+    const lineRange = n.start_line
+      ? `L${n.start_line}${n.end_line ? `-L${n.end_line}` : ""}`
+      : undefined;
+    flowNodes.push({
+      id: n.id,
+      position: { x: 0, y: 0 },
+      data: {
+        label: (
+          <div>
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-orange-400">
+              直接变更符号
+            </div>
+            <div className="mt-0.5 truncate font-mono font-semibold">
+              {label}
+            </div>
+            <div className="mt-0.5 truncate font-mono text-[10px] text-orange-200/70">
+              {n.file_path} {lineRange ?? ""}
+            </div>
+          </div>
+        ),
+      },
+      style: getNodeVisualStyle("changed"),
+    });
+    details.set(n.id, {
+      id: n.id,
+      title: label,
+      role: "changed",
+      filePath: n.file_path || "",
+      lineRange,
+      detail: "本次 PR Diff 直接修改的函数/类定义",
+    });
+  }
+
+  for (const n of callerList) {
+    const label = n.qualified_name || n.name || n.id;
+    const lineRange = n.start_line
+      ? `L${n.start_line}${n.end_line ? `-L${n.end_line}` : ""}`
+      : undefined;
+    flowNodes.push({
+      id: n.id,
+      position: { x: 0, y: 0 },
+      data: {
+        label: (
+          <div>
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-400">
+              受影响调用方{n.depth ? ` · ${n.depth} Hop` : ""}
+            </div>
+            <div className="mt-0.5 truncate font-mono font-semibold">
+              {label}
+            </div>
+            <div className="mt-0.5 truncate font-mono text-[10px] text-amber-200/70">
+              {n.file_path} {lineRange ?? ""}
+            </div>
+          </div>
+        ),
+      },
+      style: getNodeVisualStyle("caller"),
+    });
+    details.set(n.id, {
+      id: n.id,
+      title: label,
+      role: "caller",
+      filePath: n.file_path || "",
+      lineRange,
+      detail: `通过 Tree-sitter AST 跨文件调用链定位（深度 ${n.depth ?? 1} 跳）`,
+    });
+  }
+
+  const testEntries: Array<{
+    id: string;
+    label: string;
+    filePath: string;
+    reason: string;
+    targetFile?: string;
+  }> = [];
+  const seenTestIds = new Set<string>();
+  const seenTestFiles = new Set<string>();
+
+  for (const tn of testNodeList) {
+    seenTestIds.add(tn.id);
+    if (tn.file_path) {
+      seenTestFiles.add(tn.file_path);
+    }
+    testEntries.push({
+      id: tn.id,
+      label: tn.qualified_name || tn.name || tn.id,
+      filePath: tn.file_path || tn.id,
+      reason: "AST 直接引用被改符号的测试函数",
+    });
+  }
+  for (const rt of relatedTests) {
+    const tid = `test::${rt.test_file}`;
+    if (seenTestIds.has(tid) || seenTestFiles.has(rt.test_file)) continue;
+    seenTestIds.add(tid);
+    seenTestFiles.add(rt.test_file);
+    testEntries.push({
+      id: tid,
+      label: rt.test_file.split("/").pop() || rt.test_file,
+      filePath: rt.test_file,
+      reason: rt.matched_reason || "关联测试文件映射",
+      targetFile: rt.target_file,
+    });
+  }
+
+  const failedSet = new Set(failedTestNodeIds.map((f) => f.split("::")[0]));
+  for (const t of testEntries) {
+    const isFailed =
+      sandboxStatus === "failed" &&
+      (failedSet.size === 0 || failedSet.has(t.filePath));
+    const testStatus: "passed" | "failed" | "skipped" = isFailed
+      ? "failed"
+      : sandboxStatus === "passed"
+        ? "passed"
+        : "skipped";
+
+    flowNodes.push({
+      id: t.id,
+      position: { x: 0, y: 0 },
+      data: {
+        label: (
+          <div>
+            <div
+              className={`text-[10px] font-semibold uppercase tracking-wider ${
+                isFailed ? "text-rose-400" : "text-emerald-400"
+              }`}
+            >
+              关联单测 ·{" "}
+              {isFailed
+                ? "沙箱失败"
+                : testStatus === "passed"
+                  ? "沙箱通过"
+                  : "已定位"}
+            </div>
+            <div className="mt-0.5 truncate font-mono font-semibold">
+              {t.label}
+            </div>
+            <div className="mt-0.5 truncate font-mono text-[10px] opacity-75">
+              {t.filePath}
+            </div>
+          </div>
+        ),
+      },
+      style: getNodeVisualStyle("test", testStatus),
+    });
+    details.set(t.id, {
+      id: t.id,
+      title: t.label,
+      role: "test",
+      filePath: t.filePath,
+      detail: t.reason,
+      testStatus,
+    });
+
+    if (t.id.startsWith("test::") && changedList.length > 0) {
+      const anchor =
+        changedList.find((c) => c.file_path === t.targetFile) ??
+        changedList[0];
+      flowEdges.push({
+        id: `edge-${anchor.id}-${t.id}`,
+        source: anchor.id,
+        target: t.id,
+        label: "tested_by",
+        animated: false,
+        style: {
+          stroke: isFailed ? "#f43f5e" : "#10b981",
+          strokeDasharray: "4 4",
+        },
+        labelStyle: { fill: "#94a3b8", fontSize: 10 },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: isFailed ? "#f43f5e" : "#10b981",
+        },
+      });
+    }
+  }
+
+  rawEdges.forEach((e, idx) => {
+    if (!details.has(e.source) || !details.has(e.target)) return;
+    flowEdges.push({
+      id: `ast-${idx}-${e.source}-${e.target}`,
+      source: e.target,
+      target: e.source,
+      animated: true,
+      label: e.call_expression
+        ? `${e.call_expression}${e.call_site_line ? ` :L${e.call_site_line}` : ""}`
+        : "impacts",
+      style: { stroke: "#f59e0b", strokeWidth: 1.6 },
+      labelStyle: { fill: "#fcd34d", fontSize: 10, fontFamily: "monospace" },
+      labelBgStyle: { fill: "#0f172a", fillOpacity: 0.9 },
+      markerEnd: { type: MarkerType.ArrowClosed, color: "#f59e0b" },
+    });
+  });
+
+  const laidOut = applyDagreLayout(flowNodes, flowEdges, direction);
+  return {
+    nodes: laidOut.nodes,
+    edges: laidOut.edges,
+    inspectorMap: details,
   };
 }
 
@@ -89,225 +334,20 @@ export function ImpactTopologyGraph({
   failedTestNodeIds = [],
 }: ImpactTopologyGraphProps) {
   const [selected, setSelected] = useState<InspectorItem | null>(null);
+  const [direction, setDirection] = useState<LayoutDirection>("LR");
 
-  const { nodes, edges, inspectorMap } = useMemo(() => {
-    const changedList: ImpactGraphNode[] = [];
-    const callerList: ImpactGraphNode[] = [];
-    const testNodeList: ImpactGraphNode[] = [];
-
-    for (const item of rawNodes) {
-      if (item.role === "target" || item.role === "changed" || item.depth === 0) {
-        changedList.push(item);
-      } else if (item.role === "test") {
-        testNodeList.push(item);
-      } else {
-        callerList.push(item);
-      }
-    }
-
-    const flowNodes: Node[] = [];
-    const flowEdges: Edge[] = [];
-    const details = new Map<string, InspectorItem>();
-
-    // Column 0: Directly changed symbols (Orange)
-    changedList.forEach((n, idx) => {
-      const label = n.qualified_name || n.name || n.id;
-      const lineRange = n.start_line
-        ? `L${n.start_line}${n.end_line ? `-L${n.end_line}` : ""}`
-        : undefined;
-      flowNodes.push({
-        id: n.id,
-        position: { x: 40, y: 40 + idx * 110 },
-        data: {
-          label: (
-            <div>
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-orange-400">
-                直接变更符号
-              </div>
-              <div className="mt-0.5 truncate font-mono font-semibold">
-                {label}
-              </div>
-              <div className="mt-0.5 truncate font-mono text-[10px] text-orange-200/70">
-                {n.file_path} {lineRange ?? ""}
-              </div>
-            </div>
-          ),
-        },
-        style: getNodeVisualStyle("changed"),
-      });
-      details.set(n.id, {
-        id: n.id,
-        title: label,
-        role: "changed",
-        filePath: n.file_path || "",
-        lineRange,
-        detail: "本次 PR Diff 直接修改的函数/类定义",
-      });
-    });
-
-    // Column 1: Affected upstream callers (Amber/Yellow)
-    callerList.forEach((n, idx) => {
-      const label = n.qualified_name || n.name || n.id;
-      const lineRange = n.start_line
-        ? `L${n.start_line}${n.end_line ? `-L${n.end_line}` : ""}`
-        : undefined;
-      flowNodes.push({
-        id: n.id,
-        position: { x: 360, y: 40 + idx * 110 },
-        data: {
-          label: (
-            <div>
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-400">
-                受影响调用方{n.depth ? ` · ${n.depth} Hop` : ""}
-              </div>
-              <div className="mt-0.5 truncate font-mono font-semibold">
-                {label}
-              </div>
-              <div className="mt-0.5 truncate font-mono text-[10px] text-amber-200/70">
-                {n.file_path} {lineRange ?? ""}
-              </div>
-            </div>
-          ),
-        },
-        style: getNodeVisualStyle("caller"),
-      });
-      details.set(n.id, {
-        id: n.id,
-        title: label,
-        role: "caller",
-        filePath: n.file_path || "",
-        lineRange,
-        detail: `通过 Tree-sitter AST 跨文件调用链定位（深度 ${n.depth ?? 1} 跳）`,
-      });
-    });
-
-    // Column 2: Related unit tests (Green / Red based on sandbox result)
-    const testEntries: Array<{
-      id: string;
-      label: string;
-      filePath: string;
-      reason: string;
-      targetFile?: string;
-    }> = [];
-    const seenTestIds = new Set<string>();
-    const seenTestFiles = new Set<string>();
-
-    for (const tn of testNodeList) {
-      seenTestIds.add(tn.id);
-      if (tn.file_path) {
-        seenTestFiles.add(tn.file_path);
-      }
-      testEntries.push({
-        id: tn.id,
-        label: tn.qualified_name || tn.name || tn.id,
-        filePath: tn.file_path || tn.id,
-        reason: "AST 直接引用被改符号的测试函数",
-      });
-    }
-    for (const rt of relatedTests) {
-      const tid = `test::${rt.test_file}`;
-      if (seenTestIds.has(tid) || seenTestFiles.has(rt.test_file)) continue;
-      seenTestIds.add(tid);
-      seenTestFiles.add(rt.test_file);
-      testEntries.push({
-        id: tid,
-        label: rt.test_file.split("/").pop() || rt.test_file,
-        filePath: rt.test_file,
-        reason: rt.matched_reason || "关联测试文件映射",
-        targetFile: rt.target_file,
-      });
-    }
-
-    const failedSet = new Set(failedTestNodeIds.map((f) => f.split("::")[0]));
-    testEntries.forEach((t, idx) => {
-      const isFailed =
-        sandboxStatus === "failed" &&
-        (failedSet.size === 0 || failedSet.has(t.filePath));
-      const testStatus: "passed" | "failed" | "skipped" = isFailed
-        ? "failed"
-        : sandboxStatus === "passed"
-          ? "passed"
-          : "skipped";
-
-      flowNodes.push({
-        id: t.id,
-        position: { x: 680, y: 40 + idx * 110 },
-        data: {
-          label: (
-            <div>
-              <div
-                className={`text-[10px] font-semibold uppercase tracking-wider ${
-                  isFailed ? "text-rose-400" : "text-emerald-400"
-                }`}
-              >
-                关联单测 ·{" "}
-                {isFailed
-                  ? "沙箱失败"
-                  : testStatus === "passed"
-                    ? "沙箱通过"
-                    : "已定位"}
-              </div>
-              <div className="mt-0.5 truncate font-mono font-semibold">
-                {t.label}
-              </div>
-              <div className="mt-0.5 truncate font-mono text-[10px] opacity-75">
-                {t.filePath}
-              </div>
-            </div>
-          ),
-        },
-        style: getNodeVisualStyle("test", testStatus),
-      });
-      details.set(t.id, {
-        id: t.id,
-        title: t.label,
-        role: "test",
-        filePath: t.filePath,
-        detail: t.reason,
-        testStatus,
-      });
-
-      // Connect synthetic test file node to matching changed symbol if no direct AST edge exists
-      if (t.id.startsWith("test::") && changedList.length > 0) {
-        const anchor =
-          changedList.find((c) => c.file_path === t.targetFile) ??
-          changedList[0];
-        flowEdges.push({
-          id: `edge-${anchor.id}-${t.id}`,
-          source: anchor.id,
-          target: t.id,
-          label: "tested_by",
-          animated: false,
-          style: { stroke: isFailed ? "#f43f5e" : "#10b981", strokeDasharray: "4 4" },
-          labelStyle: { fill: "#94a3b8", fontSize: 10 },
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            color: isFailed ? "#f43f5e" : "#10b981",
-          },
-        });
-      }
-    });
-
-    // AST call-chain edges (caller -> changed symbol, rendered left-to-right or directed)
-    rawEdges.forEach((e, idx) => {
-      if (!details.has(e.source) || !details.has(e.target)) return;
-      flowEdges.push({
-        id: `ast-${idx}-${e.source}-${e.target}`,
-        source: e.target,
-        target: e.source,
-        animated: true,
-        label: e.call_expression
-          ? `${e.call_expression}${e.call_site_line ? ` :L${e.call_site_line}` : ""}`
-          : "impacts",
-        style: { stroke: "#f59e0b", strokeWidth: 1.6 },
-        labelStyle: { fill: "#fcd34d", fontSize: 10, fontFamily: "monospace" },
-        labelBgStyle: { fill: "#0f172a", fillOpacity: 0.9 },
-        markerEnd: { type: MarkerType.ArrowClosed, color: "#f59e0b" },
-      });
-    });
-
-    return { nodes: flowNodes, edges: flowEdges, inspectorMap: details };
-  }, [rawNodes, rawEdges, relatedTests, sandboxStatus, failedTestNodeIds]);
+  const { nodes, edges, inspectorMap } = useMemo(
+    () =>
+      buildImpactGraphElements({
+        rawNodes,
+        rawEdges,
+        relatedTests,
+        sandboxStatus,
+        failedTestNodeIds,
+        direction,
+      }),
+    [rawNodes, rawEdges, relatedTests, sandboxStatus, failedTestNodeIds, direction],
+  );
 
   if (nodes.length === 0) {
     return (
@@ -338,10 +378,20 @@ export function ImpactTopologyGraph({
             关联单测（沙箱失败）
           </span>
         </div>
-        <span className="text-slate-400">
-          点击任意节点查看文件位置与影响详情 · {nodes.length} 节点 /{" "}
-          {edges.length} 边
-        </span>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setDirection((d) => (d === "LR" ? "TB" : "LR"))}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-indigo-500 hover:text-indigo-200"
+          >
+            <LayoutGrid className="h-3 w-3" />
+            Dagre 布局：{direction === "LR" ? "水平分层 (LR)" : "垂直分层 (TB)"}
+          </button>
+          <span className="text-slate-400">
+            {nodes.length} 节点 / {edges.length} 边
+          </span>
+        </div>
       </div>
 
       <div className="relative h-[460px] w-full overflow-hidden rounded-xl border border-slate-800 bg-[#0a0f18]">
