@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import subprocess
 import uuid
@@ -306,16 +308,21 @@ async def test_hitl_interrupt_sse_and_resume_with_false_positive_memory(
 
             final_report = await client.get(f"/api/v1/reviews/{review_id}/report")
             assert final_report.status_code == 200
-            assert final_report.json()["human_decision"]["reviewer"] == "sec-lead"
+            report_json = final_report.json()
+            assert report_json["human_decision"]["reviewer"] == "sec-lead"
+            # Dismissed finding is immediately removed from current run's report
+            assert not any(f["id"] == fp_id for f in report_json["findings"])
+            assert report_json["suppressed_findings_count"] >= 1
 
-            # Verify false-positive feedback was written to long-term memory
+            # Verify false-positive feedback was written to long-term memory with symbol precision
             hits = memory_store.recall(
                 state_body["repo_full_name"],
-                "src/shop/auth.py token security",
+                "src/shop/auth.py verify_token breaking_change",
                 top_k=5,
                 min_similarity=0.1,
             )
             assert len(hits) >= 1
+            assert hits[0].entry.symbol_name == "verify_token"
     finally:
         await app.state.gateway_service.shutdown()
 
@@ -614,6 +621,180 @@ async def test_api_key_auth_and_sliding_window_rate_limit(
             r3 = await client.post("/api/v1/reviews", json=req_body, headers=headers)
             assert r3.status_code == 429
             assert int(r3.headers["Retry-After"]) >= 1
+    finally:
+        await app.state.gateway_service.shutdown()
+
+
+async def test_warm_mcp_pool_reused_across_consecutive_reviews_and_clean_shutdown(
+    gateway_demo_repo: Path,
+) -> None:
+    """Gateway reuses one warm MCPClientManager across reviews and exits cleanly on shutdown."""
+    app = create_app(
+        cache=InMemoryReviewCache(),
+        memory_store=InMemoryRepoMemoryStore(),
+        observability_backend=NoOpObservabilityBackend(),
+        checkpointer=MemorySaver(),
+        serve_frontend=False,
+    )
+    svc = app.state.gateway_service
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            req_body = {
+                "source": "local_git",
+                "repo_path": str(gateway_demo_repo),
+                "base_ref": "main",
+                "head_ref": "feat/token-prefix",
+                "use_llm": False,
+                "enable_sandbox": False,
+                "enable_hitl": False,
+                "bypass_cache": True,
+            }
+            r1 = await client.post("/api/v1/reviews", json=req_body)
+            assert r1.status_code == 202
+            id1 = r1.json()["review_id"]
+            await client.get(f"/api/v1/reviews/{id1}/stream")
+            first_mcp = svc._warm_mcp
+            assert first_mcp is not None
+
+            # Second uncached review reuses the exact same warm MCPClientManager instance
+            r2 = await client.post("/api/v1/reviews", json=req_body)
+            assert r2.status_code == 202
+            id2 = r2.json()["review_id"]
+            await client.get(f"/api/v1/reviews/{id2}/stream")
+            assert svc._warm_mcp is first_mcp
+    finally:
+        await svc.shutdown()
+        assert svc._warm_mcp is None
+        assert svc._pool_owner_task is None
+
+
+async def test_github_webhook_hmac_verification_ping_filter_and_dispatch(
+    gateway_demo_repo: Path,
+) -> None:
+    """Verify HMAC-SHA256 signature verification, ping, action/draft filters, and PR dispatch."""
+    secret = "whsec_pr_sentinel_test"
+    app = create_app(
+        cache=InMemoryReviewCache(),
+        memory_store=InMemoryRepoMemoryStore(),
+        observability_backend=NoOpObservabilityBackend(),
+        checkpointer=MemorySaver(),
+        github_webhook_secret=secret,
+        serve_frontend=False,
+    )
+
+    def _sign(raw_bytes: bytes) -> str:
+        return "sha256=" + hmac.new(secret.encode("utf-8"), raw_bytes, hashlib.sha256).hexdigest()
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            # 1. Missing or invalid HMAC signature -> 401
+            bad_body = json.dumps({"zen": "test"}).encode("utf-8")
+            assert (
+                await client.post(
+                    "/api/v1/webhooks/github",
+                    content=bad_body,
+                    headers={"X-GitHub-Event": "ping", "X-Hub-Signature-256": "sha256=deadbeef"},
+                )
+            ).status_code == 401
+
+            # 2. Valid HMAC ping -> 200 pong
+            ping_resp = await client.post(
+                "/api/v1/webhooks/github",
+                content=bad_body,
+                headers={"X-GitHub-Event": "ping", "X-Hub-Signature-256": _sign(bad_body)},
+            )
+            assert ping_resp.status_code == 200
+            assert ping_resp.json()["status"] == "pong"
+
+            # 3. Draft or closed PR -> 200 ignored
+            draft_body = json.dumps(
+                {
+                    "action": "opened",
+                    "pull_request": {"draft": True, "html_url": "https://github.com/a/b/pull/1"},
+                }
+            ).encode("utf-8")
+            draft_resp = await client.post(
+                "/api/v1/webhooks/github",
+                content=draft_body,
+                headers={
+                    "X-GitHub-Event": "pull_request",
+                    "X-Hub-Signature-256": _sign(draft_body),
+                },
+            )
+            assert draft_resp.status_code == 200
+            assert draft_resp.json()["status"] == "ignored"
+
+            # 4. Actionable opened PR -> 202 accepted and completes end-to-end
+            pr_body = json.dumps(
+                {
+                    "action": "opened",
+                    "local_repo_path": str(gateway_demo_repo),
+                    "use_llm": False,
+                    "enable_sandbox": False,
+                    "enable_hitl": False,
+                    "pull_request": {
+                        "draft": False,
+                        "html_url": "https://github.com/acme/shop/pull/42",
+                        "base": {"ref": "main"},
+                        "head": {"ref": "feat/token-prefix"},
+                    },
+                }
+            ).encode("utf-8")
+            ok_resp = await client.post(
+                "/api/v1/webhooks/github",
+                content=pr_body,
+                headers={
+                    "X-GitHub-Event": "pull_request",
+                    "X-Hub-Signature-256": _sign(pr_body),
+                },
+            )
+            assert ok_resp.status_code == 202
+            body = ok_resp.json()
+            assert body["status"] == "accepted"
+            rid = body["review"]["review_id"]
+            sse = await client.get(f"/api/v1/reviews/{rid}/stream")
+            assert "review_completed" in sse.text
+    finally:
+        await app.state.gateway_service.shutdown()
+
+
+async def test_single_process_spa_hosting_serves_index_and_api_routes(tmp_path: Path) -> None:
+    """When frontend_dist_dir contains index.html & assets, FastAPI serves SPA and API together."""
+    dist_dir = tmp_path / "dist"
+    assets_dir = dist_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<!doctype html><div id='root'>PR-Sentinel</div>")
+    (assets_dir / "bundle.js").write_text("console.log('ok');")
+
+    app = create_app(
+        cache=InMemoryReviewCache(),
+        memory_store=InMemoryRepoMemoryStore(),
+        observability_backend=NoOpObservabilityBackend(),
+        checkpointer=MemorySaver(),
+        serve_frontend=True,
+        frontend_dist_dir=dist_dir,
+    )
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            root_resp = await client.get("/")
+            assert root_resp.status_code == 200
+            assert "PR-Sentinel" in root_resp.text
+
+            asset_resp = await client.get("/assets/bundle.js")
+            assert asset_resp.status_code == 200
+            assert "console.log('ok')" in asset_resp.text
+
+            health_resp = await client.get("/health")
+            assert health_resp.status_code == 200
     finally:
         await app.state.gateway_service.shutdown()
 

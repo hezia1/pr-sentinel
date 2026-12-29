@@ -282,3 +282,20 @@ export interface MemoryRecallHit {
   effective_score: number;
   recall_mode: "vector" | "structured_fallback";
 }
+
+export interface CheckpointSnapshotSummary {
+  checkpoint_id: string;
+  parent_checkpoint_id?: string | null;
+  step: number;
+  next_nodes: string[];
+  created_at?: string | null;
+  iteration_count: number;
+  findings_count: number;
+  has_interrupt: boolean;
+  last_node?: string | null;
+}
+
+export interface ReviewHistoryResponse {
+  review_id: string;
+  snapshots: CheckpointSnapshotSummary[];
+}

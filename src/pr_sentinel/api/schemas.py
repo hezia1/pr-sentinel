@@ -153,8 +153,19 @@ class HealthResponse(BaseModel):
     active_reviews: int
 
 
+class GitHubWebhookResponse(BaseModel):
+    """Response body for `POST /api/v1/webhooks/github`."""
+
+    status: Literal["pong", "accepted", "ignored"]
+    event: str
+    action: str = ""
+    reason: str = ""
+    review: ReviewTaskResponse | None = None
+
+
 __all__ = [
     "CreateReviewRequest",
+    "GitHubWebhookResponse",
     "HITLDecisionRequest",
     "HealthResponse",
     "MemoryCreateRequest",

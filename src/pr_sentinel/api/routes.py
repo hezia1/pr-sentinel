@@ -14,6 +14,7 @@ from fastapi.responses import StreamingResponse
 from pr_sentinel.agent.state import ReviewReport
 from pr_sentinel.api.schemas import (
     CreateReviewRequest,
+    GitHubWebhookResponse,
     HealthResponse,
     HITLDecisionRequest,
     MemoryCreateRequest,
@@ -338,3 +339,148 @@ async def deactivate_memory(
             detail=f"Active memory '{memory_id}' not found.",
         )
     return MemoryDeleteResponse(memory_id=memory_id, deactivated=True)
+
+
+_ACTIONABLE_PR_WEBHOOK_ACTIONS = frozenset({"opened", "synchronize", "reopened"})
+
+
+@router.post(
+    "/api/v1/webhooks/github",
+    response_model=GitHubWebhookResponse,
+    tags=["webhooks"],
+)
+async def github_webhook(
+    request: Request,
+    response: Response,
+    svc: GatewayDep,
+    x_github_event: Annotated[str | None, Header(alias="X-GitHub-Event")] = None,
+    x_hub_signature_256: Annotated[str | None, Header(alias="X-Hub-Signature-256")] = None,
+) -> GitHubWebhookResponse:
+    """Receive GitHub `pull_request` webhooks with HMAC-SHA256 verification and idempotency."""
+    raw_body = await request.body()
+
+    webhook_secret = svc.github_webhook_secret
+    if webhook_secret:
+        sig_header = (x_hub_signature_256 or "").strip()
+        expected_sig = (
+            "sha256="
+            + hmac.new(
+                webhook_secret.encode("utf-8"),
+                raw_body,
+                hashlib.sha256,
+            ).hexdigest()
+        )
+        if not sig_header.startswith("sha256=") or not hmac.compare_digest(
+            sig_header, expected_sig
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid GitHub webhook signature.",
+            )
+
+    try:
+        payload_obj = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid JSON webhook payload: {exc}",
+        ) from exc
+
+    if not isinstance(payload_obj, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Webhook payload must be a JSON object.",
+        )
+
+    gh_event = (x_github_event or "").strip().lower()
+    if gh_event == "ping":
+        return GitHubWebhookResponse(
+            status="pong",
+            event="ping",
+            reason="GitHub webhook verified.",
+        )
+
+    if gh_event != "pull_request":
+        return GitHubWebhookResponse(
+            status="ignored",
+            event=gh_event or "unknown",
+            reason="Unsupported GitHub event.",
+        )
+
+    action = str(payload_obj.get("action") or "").strip().lower()
+    pr_obj = payload_obj.get("pull_request")
+    if not isinstance(pr_obj, dict):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Missing 'pull_request' object in webhook payload.",
+        )
+
+    if action not in _ACTIONABLE_PR_WEBHOOK_ACTIONS:
+        return GitHubWebhookResponse(
+            status="ignored",
+            event="pull_request",
+            action=action,
+            reason=f"Ignored pull_request action '{action}'.",
+        )
+
+    if bool(pr_obj.get("draft")):
+        return GitHubWebhookResponse(
+            status="ignored",
+            event="pull_request",
+            action=action,
+            reason="Skipped draft pull request.",
+        )
+
+    local_repo_override = payload_obj.get("local_repo_path")
+    if isinstance(local_repo_override, str) and local_repo_override.strip():
+        raw_base = pr_obj.get("base")
+        raw_head = pr_obj.get("head")
+        base_info: dict[str, object] = raw_base if isinstance(raw_base, dict) else {}
+        head_info: dict[str, object] = raw_head if isinstance(raw_head, dict) else {}
+        review_req = CreateReviewRequest(
+            source="local_git",
+            repo_path=local_repo_override.strip(),
+            base_ref=str(base_info.get("ref") or "main"),
+            head_ref=str(head_info.get("ref") or "HEAD"),
+            use_llm=bool(payload_obj.get("use_llm", True)),
+            enable_sandbox=bool(payload_obj.get("enable_sandbox", True)),
+            enable_hitl=bool(payload_obj.get("enable_hitl", True)),
+        )
+    else:
+        pr_url = str(pr_obj.get("html_url") or "").strip()
+        if not pr_url:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Missing 'pull_request.html_url' in webhook payload.",
+            )
+        review_req = CreateReviewRequest(
+            source="github",
+            pr_url=pr_url,
+            checkout_repo=True,
+            use_llm=bool(payload_obj.get("use_llm", True)),
+            enable_sandbox=bool(payload_obj.get("enable_sandbox", True)),
+            enable_hitl=bool(payload_obj.get("enable_hitl", True)),
+        )
+
+    try:
+        task_resp = await svc.submit_review(review_req)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    except ReviewConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    response.status_code = (
+        status.HTTP_200_OK
+        if (task_resp.cache_hit or task_resp.deduplicated)
+        else status.HTTP_202_ACCEPTED
+    )
+    return GitHubWebhookResponse(
+        status="accepted",
+        event="pull_request",
+        action=action,
+        reason="Review dispatched via GitHub webhook.",
+        review=task_resp,
+    )

@@ -5,17 +5,20 @@ import {
   FileDiff,
   FileText,
   GitFork,
+  History,
   Radio,
   ShieldCheck,
 } from "lucide-react";
 import {
   fetchHealth,
   getReview,
+  getReviewHistory,
   listReviews,
   submitHitlDecision,
   submitReview,
   subscribeReviewStream,
 } from "./api/client";
+import { CheckpointHistoryView } from "./components/CheckpointHistoryView";
 import { DiffViewer } from "./components/DiffViewer";
 import { HITLBanner } from "./components/HITLBanner";
 import { ImpactTopologyGraph } from "./components/ImpactTopologyGraph";
@@ -24,6 +27,7 @@ import { ReportView } from "./components/ReportView";
 import { SSETimeline } from "./components/SSETimeline";
 import { SubmitPanel } from "./components/SubmitPanel";
 import type {
+  CheckpointSnapshotSummary,
   CreateReviewRequest,
   HealthResponse,
   HITLDecisionRequest,
@@ -34,7 +38,7 @@ import type {
   SSEEventMessage,
 } from "./types/review";
 
-type ActiveTab = "stream" | "graph" | "report" | "diff" | "memory";
+type ActiveTab = "stream" | "graph" | "report" | "diff" | "history" | "memory";
 
 export default function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -47,6 +51,10 @@ export default function App() {
   const [deciding, setDeciding] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>("stream");
+  const [checkpoints, setCheckpoints] = useState<CheckpointSnapshotSummary[]>(
+    [],
+  );
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   // Live graph state populated immediately when impact_analyzer finishes via SSE
   const [liveNodes, setLiveNodes] = useState<ImpactGraphNode[]>([]);
@@ -88,6 +96,21 @@ export default function App() {
       stopStream();
     };
   }, [refreshHealthAndList, stopStream]);
+
+  const loadCheckpoints = useCallback(
+    async (reviewId: string) => {
+      setHistoryLoading(true);
+      try {
+        const res = await getReviewHistory(reviewId, apiKey);
+        setCheckpoints(res.snapshots);
+      } catch {
+        setCheckpoints([]);
+      } finally {
+        setHistoryLoading(false);
+      }
+    },
+    [apiKey],
+  );
 
   const attachStream = useCallback(
     (reviewId: string, afterSeq = 0) => {
@@ -134,7 +157,10 @@ export default function App() {
               if (finalEvent === "review_completed") {
                 setActiveTab("report");
               }
-              await refreshHealthAndList();
+              await Promise.all([
+                refreshHealthAndList(),
+                loadCheckpoints(reviewId),
+              ]);
             } catch (err) {
               setErrorBanner(
                 err instanceof Error ? err.message : String(err),
@@ -147,7 +173,7 @@ export default function App() {
         },
       });
     },
-    [apiKey, refreshHealthAndList, stopStream],
+    [apiKey, loadCheckpoints, refreshHealthAndList, stopStream],
   );
 
   async function handleSubmitReview(req: CreateReviewRequest) {
@@ -155,6 +181,7 @@ export default function App() {
     setErrorBanner(null);
     stopStream();
     setEvents([]);
+    setCheckpoints([]);
     setLiveNodes([]);
     setLiveEdges([]);
     setLiveRelatedTests([]);
@@ -178,6 +205,7 @@ export default function App() {
     setErrorBanner(null);
     stopStream();
     setEvents([]);
+    setCheckpoints([]);
     setLiveNodes([]);
     setLiveEdges([]);
     setLiveRelatedTests([]);
@@ -188,6 +216,7 @@ export default function App() {
       const task = await getReview(reviewId, apiKey);
       setActiveTask(task);
       attachStream(reviewId, 0);
+      void loadCheckpoints(reviewId);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
@@ -247,6 +276,11 @@ export default function App() {
       icon: FileText,
     },
     { id: "diff", label: `代码 Diff (${diffFiles.length})`, icon: FileDiff },
+    {
+      id: "history",
+      label: `状态回溯 (${checkpoints.length})`,
+      icon: History,
+    },
     { id: "memory", label: "长期记忆 (pgvector)", icon: Brain },
   ];
 
@@ -395,6 +429,18 @@ export default function App() {
             )}
             {activeTab === "report" && <ReportView report={report} />}
             {activeTab === "diff" && <DiffViewer files={diffFiles} />}
+            {activeTab === "history" && (
+              <CheckpointHistoryView
+                reviewId={activeTask?.review_id ?? null}
+                snapshots={checkpoints}
+                loading={historyLoading}
+                onRefresh={() => {
+                  if (activeTask) {
+                    void loadCheckpoints(activeTask.review_id);
+                  }
+                }}
+              />
+            )}
             {activeTab === "memory" && (
               <MemoryConsole
                 defaultRepo={activeTask?.repo_full_name ?? "pr-sentinel"}

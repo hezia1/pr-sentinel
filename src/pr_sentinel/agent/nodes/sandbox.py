@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any, Literal
 
-from pr_sentinel.agent.mcp_client import MCPClientManager
+from pr_sentinel.agent.mcp_client import MCPClientManager, MCPToolCallResult
 from pr_sentinel.agent.nodes._helpers import invoke_mcp_tool
 from pr_sentinel.agent.state import (
     NodeExecutionEvent,
@@ -93,8 +94,13 @@ async def sandbox_verifier_node(
     degraded_reason: str | None = None
     overall_status = "passed"
 
-    if pytest_targets:
-        res = await invoke_mcp_tool(
+    pytest_audit: list[ToolCallAuditEntry] = []
+    pytest_called: list[str] = []
+    static_audit: list[ToolCallAuditEntry] = []
+    static_called: list[str] = []
+
+    async def _run_pytest() -> MCPToolCallResult:
+        return await invoke_mcp_tool(
             mcp_manager,
             node_name="sandbox_verifier",
             tool_name="run_targeted_pytest",
@@ -104,31 +110,13 @@ async def sandbox_verifier_node(
                 "test_targets": pytest_targets,
                 "timeout_sec": timeout_sec,
             },
-            audit_log=audit_log,
-            called_names=called_names,
+            audit_log=pytest_audit,
+            called_names=pytest_called,
             timeout_sec=float(timeout_sec + 15),
         )
-        if res.status == "ok" and isinstance(res.content, dict):
-            pytest_payload = res.content
-            inner_status = str(res.content.get("sandbox_status", "passed"))
-            if inner_status in {"failed", "timeout", "error", "degraded"}:
-                overall_status = inner_status
-                if inner_status == "degraded":
-                    degraded_reason = str(res.content.get("degraded_reason") or "pytest degraded")
-                    degraded.append("docker-sandbox:pytest")
-        elif res.is_degraded:
-            overall_status = "degraded"
-            degraded_reason = res.error_message
-            degraded.append("docker-sandbox")
-        elif res.status == "timeout":
-            overall_status = "timeout"
-            degraded_reason = res.error_message
-        elif res.error_message:
-            overall_status = "error"
-            errors.append(f"run_targeted_pytest: {res.error_message}")
 
-    if static_files and "docker-sandbox" not in degraded:
-        res = await invoke_mcp_tool(
+    async def _run_static() -> MCPToolCallResult:
+        return await invoke_mcp_tool(
             mcp_manager,
             node_name="sandbox_verifier",
             tool_name="run_static_analysis",
@@ -138,26 +126,67 @@ async def sandbox_verifier_node(
                 "tools": ["ruff", "mypy"],
                 "timeout_sec": timeout_sec,
             },
-            audit_log=audit_log,
-            called_names=called_names,
+            audit_log=static_audit,
+            called_names=static_called,
             timeout_sec=float(timeout_sec + 15),
         )
-        if res.status == "ok" and isinstance(res.content, dict):
-            static_payload = res.content
-            inner_status = str(res.content.get("sandbox_status", "passed"))
+
+    pytest_res: MCPToolCallResult | None = None
+    static_res: MCPToolCallResult | None = None
+    if pytest_targets and static_files:
+        pytest_res, static_res = await asyncio.gather(_run_pytest(), _run_static())
+    elif pytest_targets:
+        pytest_res = await _run_pytest()
+    elif static_files:
+        static_res = await _run_static()
+
+    audit_log.extend(pytest_audit)
+    audit_log.extend(static_audit)
+    called_names.extend(pytest_called)
+    called_names.extend(static_called)
+
+    if pytest_res is not None:
+        if pytest_res.status == "ok" and isinstance(pytest_res.content, dict):
+            pytest_payload = pytest_res.content
+            inner_status = str(pytest_res.content.get("sandbox_status", "passed"))
+            if inner_status in {"failed", "timeout", "error", "degraded"}:
+                overall_status = inner_status
+                if inner_status == "degraded":
+                    degraded_reason = str(
+                        pytest_res.content.get("degraded_reason") or "pytest degraded"
+                    )
+                    degraded.append("docker-sandbox:pytest")
+        elif pytest_res.is_degraded:
+            overall_status = "degraded"
+            degraded_reason = pytest_res.error_message
+            degraded.append("docker-sandbox")
+        elif pytest_res.status == "timeout":
+            overall_status = "timeout"
+            degraded_reason = pytest_res.error_message
+        elif pytest_res.error_message:
+            overall_status = "error"
+            errors.append(f"run_targeted_pytest: {pytest_res.error_message}")
+
+    if static_res is not None:
+        if static_res.status == "ok" and isinstance(static_res.content, dict):
+            static_payload = static_res.content
+            inner_status = str(static_res.content.get("sandbox_status", "passed"))
             if inner_status == "degraded" and overall_status == "passed":
                 overall_status = "degraded"
-                degraded_reason = str(res.content.get("degraded_reason") or "static degraded")
+                degraded_reason = str(
+                    static_res.content.get("degraded_reason") or "static degraded"
+                )
                 degraded.append("docker-sandbox:static")
             elif inner_status == "failed" and overall_status == "passed":
                 overall_status = "failed"
-        elif res.is_degraded:
+        elif static_res.is_degraded:
             if overall_status == "passed":
                 overall_status = "degraded"
-                degraded_reason = res.error_message
-            degraded.append("docker-sandbox")
-        elif res.error_message:
-            errors.append(f"run_static_analysis: {res.error_message}")
+                degraded_reason = static_res.error_message
+            if "docker-sandbox" not in degraded:
+                degraded.append("docker-sandbox")
+        elif static_res.error_message:
+            errors.append(f"run_static_analysis: {static_res.error_message}")
 
     if not pytest_targets and not static_files:
         overall_status = "skipped"

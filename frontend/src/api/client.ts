@@ -5,6 +5,7 @@ import type {
   MemoryEntry,
   MemoryKind,
   MemoryRecallHit,
+  ReviewHistoryResponse,
   ReviewListResponse,
   ReviewTaskResponse,
   SSEEventMessage,
@@ -76,6 +77,18 @@ export async function getReview(
     { headers: buildHeaders(apiKey) },
   );
   return parseJsonOrThrow<ReviewTaskResponse>(resp);
+}
+
+export async function getReviewHistory(
+  reviewId: string,
+  apiKey?: string,
+  limit = 30,
+): Promise<ReviewHistoryResponse> {
+  const resp = await fetch(
+    `${API_BASE}/api/v1/reviews/${encodeURIComponent(reviewId)}/history?limit=${limit}`,
+    { headers: buildHeaders(apiKey) },
+  );
+  return parseJsonOrThrow<ReviewHistoryResponse>(resp);
 }
 
 export async function submitHitlDecision(

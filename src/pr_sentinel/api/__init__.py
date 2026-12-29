@@ -3,6 +3,7 @@
 from pr_sentinel.api.app import create_app
 from pr_sentinel.api.schemas import (
     CreateReviewRequest,
+    GitHubWebhookResponse,
     HealthResponse,
     HITLDecisionRequest,
     MemoryCreateRequest,
@@ -22,6 +23,7 @@ from pr_sentinel.api.service import (
 
 __all__ = [
     "CreateReviewRequest",
+    "GitHubWebhookResponse",
     "HITLDecisionRequest",
     "HealthResponse",
     "MemoryCreateRequest",

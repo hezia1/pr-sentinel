@@ -10,7 +10,7 @@ import sys
 import time
 from collections.abc import Sequence
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -95,6 +95,7 @@ class _ManagedServerConnection:
     config: MCPServerConfig
     stack: AsyncExitStack
     session: ClientSession
+    call_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 def default_mcp_server_configs(python_executable: str | None = None) -> list[MCPServerConfig]:
@@ -416,10 +417,11 @@ class MCPClientManager:
         )
 
         try:
-            mcp_result = await asyncio.wait_for(
-                conn.session.call_tool(tool_name, arguments),
-                timeout=effective_timeout,
-            )
+            async with conn.call_lock:
+                mcp_result = await asyncio.wait_for(
+                    conn.session.call_tool(tool_name, arguments),
+                    timeout=effective_timeout,
+                )
         except TimeoutError:
             elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
             return MCPToolCallResult(

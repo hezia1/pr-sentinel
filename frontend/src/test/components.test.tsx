@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { CheckpointHistoryView } from "../components/CheckpointHistoryView";
 import { DiffViewer } from "../components/DiffViewer";
 import { HITLBanner } from "../components/HITLBanner";
 import { ReportView } from "../components/ReportView";
@@ -235,5 +236,34 @@ describe("SSETimeline and DiffViewer components", () => {
     );
     expect(screen.getByText(/\+.*v2_/)).toBeInTheDocument();
     expect(screen.getByText(/-.*v1_/)).toBeInTheDocument();
+  });
+
+  it("renders LangGraph Time-Travel checkpoints and triggers refresh", () => {
+    const onRefresh = vi.fn();
+    render(
+      <CheckpointHistoryView
+        reviewId="rev-tt-01"
+        loading={false}
+        onRefresh={onRefresh}
+        snapshots={[
+          {
+            checkpoint_id: "ckpt-aaa111222333444",
+            parent_checkpoint_id: "ckpt-000",
+            step: 5,
+            next_nodes: ["hitl_gate"],
+            iteration_count: 1,
+            findings_count: 2,
+            has_interrupt: true,
+            last_node: "skeptic_reviewer",
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText("#5")).toBeInTheDocument();
+    expect(screen.getByText("HITL Interrupt")).toBeInTheDocument();
+    expect(screen.getByText("skeptic_reviewer")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /刷新检查点/ }));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 });

@@ -493,6 +493,8 @@ class AgentHarness:
                         server_name=call_result.server_name,
                         status=call_result.status,
                         duration_ms=call_result.duration_ms,
+                        started_at=call_result.started_at,
+                        ended_at=call_result.ended_at,
                         is_degraded=call_result.is_degraded,
                         error_message=call_result.error_message,
                     )

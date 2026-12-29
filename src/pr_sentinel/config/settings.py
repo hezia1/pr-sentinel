@@ -61,6 +61,7 @@ class Settings(BaseSettings):
 
     # --- GitHub Integration ---
     github_token: SecretStr = Field(default=SecretStr(""))
+    github_webhook_secret: SecretStr = Field(default=SecretStr(""))
 
     # --- FastAPI Gateway Auth & Rate Limiting (M12) ---
     api_auth_key: SecretStr = Field(default=SecretStr(""))

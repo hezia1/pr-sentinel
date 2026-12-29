@@ -2,7 +2,7 @@
 
 **代码库影响面分析与 PR 风险审查多智能体系统** — 基于 `LangGraph` 有环状态机、`MCP` 工具协议、`Tree-sitter` AST 跨文件调用链、`Docker` 无网隔离沙箱、`pgvector` 长期记忆、`Redis` 分布式治理、`Langfuse` 全链路观测与 `React + TypeScript + React Flow` 可视化工作台构建。
 
-> 完整产品与架构设计见 [PRD.md](./PRD.md)，60 条 Golden Dataset 消融评测详报见 [eval/BENCHMARK_REPORT.md](./eval/BENCHMARK_REPORT.md)。
+> 完整产品与架构设计见 [PRD.md](./PRD.md)，**项目全栈深度剖析与面试宝典见 [docs/PROJECT_DEEP_DIVE.md](./docs/PROJECT_DEEP_DIVE.md)**，60 条 Golden Dataset 消融评测详报见 [eval/BENCHMARK_REPORT.md](./eval/BENCHMARK_REPORT.md)。
 
 ---
 
@@ -47,9 +47,9 @@ flowchart TB
 - [x] **M9：状态持久化与 HITL 人工审批流**（PostgreSQL Checkpointer + 严格 msgpack 白名单、`HITL_Gate` `interrupt()` 挂起、跨进程 `Command(resume=...)` 与 Time-Travel 回溯）
 - [x] **M10：Tool Output Offloading 与上下文压缩**（超 1500 Token 日志落盘卸载与 `read_artifact` 回查、保工具配对滑动窗口、`<untrusted_code_diff>` 防 Prompt 注入）
 - [x] **M11：长期记忆（`pgvector`）与模型分级路由**（`pgvector` `<=>` 向量空间隔离、结构化降级、指纹去重合并、时间衰减/TTL/软删除、误报抑制闭环与 `ModelRouter` 强/轻模型分级路由）
-- [x] **M12：FastAPI 后端网关、SSE 流式与 Redis 治理**（异步 REST + Redis Streams 跨 Worker SSE 流与 `Last-Event-ID` 续传、Redis 缓存 + Lua 原子分布式锁 + Lua 滑动窗口限流 + 可选 API Key 鉴权）
+- [x] **M12：FastAPI 后端网关、SSE 流式与 Redis 治理**（异步 REST + Redis Streams 跨 Worker SSE 流与 `Last-Event-ID` 续传、Redis 缓存 + Lua 原子分布式锁 + Lua 滑动窗口限流 + 可选 API Key 鉴权 + GitHub Webhook HMAC-SHA256 验签 + 常驻热 MCP/Checkpointer 连接池 + 单进程托管前端 SPA）
 - [x] **M13：Langfuse 全链路可观测性集成**（Langfuse v2 Batch Ingestion、真实起止时间瀑布图、Node/MCP Span、强/轻模型 Token Generation、HITL 人工反馈 Score、指数退避重试与有界异步刷盘队列）
-- [x] **M14：React + TS 前端工作台与调用链可视化**（Vite + React 19 + TS + Tailwind v4 + React Flow + Dagre 自动分层拓扑图、实时 SSE 推理流、HITL 在线审批台、Diff 高亮、`pgvector` 记忆管理与 Vitest 测试）
+- [x] **M14：React + TS 前端工作台与调用链可视化**（Vite + React 19 + TS + Tailwind v4 + React Flow + Dagre 自动分层拓扑图、实时 SSE 推理流、HITL 在线审批台、Diff 高亮、Time-Travel 状态回溯、`pgvector` 记忆管理与 Vitest 测试）
 - [x] **M15：Golden Dataset、Harness 消融评测与文档**（60 条多仓基准评测集、3 组架构消融实验、客观指标自动报告与真实开源 PR 采集工具）
 
 ---
@@ -124,13 +124,18 @@ docker build -t pr-sentinel-sandbox:py312 -f infra/sandbox/Dockerfile infra/sand
 ### 3. 启动全栈 Web 工作台（FastAPI + React）
 
 ```powershell
+# 方式 A（开发联调，热重载）：
 # 终端 1：启动 FastAPI 后端网关 (http://127.0.0.1:8000，OpenAPI 文档 /docs)
 uv run pr-sentinel-api --host 127.0.0.1 --port 8000
 
-# 终端 2：启动 React 前端工作台 (http://127.0.0.1:5173)
+# 终端 2：启动 React 前端开发服务器 (http://127.0.0.1:5173)
 cd frontend
 npm install
 npm run dev
+
+# 方式 B（单进程生产模式：先编译前端 dist，由 FastAPI 直接在 http://127.0.0.1:8000/ 托管 SPA）：
+cd frontend && npm run build && cd ..
+uv run pr-sentinel-api --host 127.0.0.1 --port 8000
 ```
 
 ### 4. CLI 审查、评测与质量检查

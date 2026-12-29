@@ -5,11 +5,14 @@ from __future__ import annotations
 import argparse
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from pr_sentinel.agent.checkpointer import CheckpointerBackend
@@ -46,8 +49,11 @@ def create_app(
     max_concurrent_reviews: int = 3,
     sse_heartbeat_sec: float = 15.0,
     api_auth_key: str | None = None,
+    github_webhook_secret: str | None = None,
     rate_limit_requests: int | None = None,
     rate_limit_window_sec: int | None = None,
+    serve_frontend: bool = True,
+    frontend_dist_dir: Path | None = None,
 ) -> FastAPI:
     """Build a configured PR-Sentinel FastAPI application with DI-friendly gateway service."""
     active_settings = settings or get_settings()
@@ -67,6 +73,7 @@ def create_app(
         max_concurrent_reviews=max_concurrent_reviews,
         sse_heartbeat_sec=sse_heartbeat_sec,
         api_auth_key=api_auth_key,
+        github_webhook_secret=github_webhook_secret,
         rate_limit_requests=rate_limit_requests,
         rate_limit_window_sec=rate_limit_window_sec,
     )
@@ -103,6 +110,23 @@ def create_app(
         allow_headers=["*"],
     )
     application.include_router(router)
+
+    # Optionally serve compiled React SPA (`frontend/dist`) from the same process in production
+    dist_dir = frontend_dist_dir or (Path(__file__).resolve().parents[3] / "frontend" / "dist")
+    index_html = dist_dir / "index.html"
+    if serve_frontend and index_html.is_file():
+        assets_dir = dist_dir / "assets"
+        if assets_dir.is_dir():
+            application.mount(
+                "/assets",
+                StaticFiles(directory=str(assets_dir)),
+                name="frontend-assets",
+            )
+
+        @application.get("/", include_in_schema=False)
+        async def serve_spa_root() -> FileResponse:
+            return FileResponse(index_html)
+
     return application
 
 

@@ -7,6 +7,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,7 @@ from typing import Any
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from pydantic import BaseModel
 
-from pr_sentinel.agent.checkpointer import CheckpointerBackend
+from pr_sentinel.agent.checkpointer import CheckpointerBackend, open_checkpointer
 from pr_sentinel.agent.graph import get_review_history, resume_pr_review, start_pr_review
 from pr_sentinel.agent.mcp_client import MCPClientManager, MCPServerConfig
 from pr_sentinel.agent.state import (
@@ -158,6 +159,7 @@ class ReviewGatewayService:
         max_concurrent_reviews: int = 3,
         sse_heartbeat_sec: float = 15.0,
         api_auth_key: str | None = None,
+        github_webhook_secret: str | None = None,
         rate_limit_requests: int | None = None,
         rate_limit_window_sec: int | None = None,
     ) -> None:
@@ -192,6 +194,11 @@ class ReviewGatewayService:
             if api_auth_key is not None
             else self._settings.api_auth_key.get_secret_value().strip()
         )
+        self._github_webhook_secret = (
+            github_webhook_secret.strip()
+            if github_webhook_secret is not None
+            else self._settings.github_webhook_secret.get_secret_value().strip()
+        )
         self._rate_limit_requests = (
             rate_limit_requests
             if rate_limit_requests is not None
@@ -204,6 +211,11 @@ class ReviewGatewayService:
         )
 
         self._bg_tasks: set[asyncio.Task[None]] = set()
+        self._pool_init_lock = asyncio.Lock()
+        self._pool_stop_event: asyncio.Event | None = None
+        self._pool_owner_task: asyncio.Task[None] | None = None
+        self._warm_mcp: MCPClientManager | None = None
+        self._warm_saver: BaseCheckpointSaver[Any] | None = None
 
     def _init_default_memory_store(self) -> RepoMemoryStore:
         store = PostgresRepoMemoryStore(settings=self._settings)
@@ -224,6 +236,66 @@ class ReviewGatewayService:
     @property
     def api_auth_key(self) -> str:
         return self._api_auth_key
+
+    @property
+    def github_webhook_secret(self) -> str:
+        return self._github_webhook_secret
+
+    async def _resource_owner_loop(
+        self,
+        ready: asyncio.Event,
+        stop: asyncio.Event,
+        error_holder: list[BaseException],
+    ) -> None:
+        """Own warm MCP subprocesses & checkpointer inside one task (anyio cancel-scope safe)."""
+        try:
+            async with AsyncExitStack() as stack:
+                if self._checkpointer is None:
+                    self._warm_saver = await stack.enter_async_context(
+                        open_checkpointer(
+                            self._checkpointer_backend,
+                            postgres_dsn=self._settings.postgres_dsn,
+                        )
+                    )
+                if self._mcp_manager is None:
+                    self._warm_mcp = await stack.enter_async_context(
+                        MCPClientManager(self._server_configs)
+                    )
+                ready.set()
+                await stop.wait()
+        except BaseException as exc:
+            error_holder.append(exc)
+            ready.set()
+        finally:
+            self._warm_mcp = None
+            self._warm_saver = None
+
+    async def _ensure_warm_resources(
+        self,
+    ) -> tuple[MCPClientManager, BaseCheckpointSaver[Any]]:
+        """Lazily start and reuse warm MCPClientManager & Checkpointer across reviews."""
+        if self._mcp_manager is not None and self._checkpointer is not None:
+            return self._mcp_manager, self._checkpointer
+
+        async with self._pool_init_lock:
+            if self._pool_owner_task is None or self._pool_owner_task.done():
+                ready = asyncio.Event()
+                stop = asyncio.Event()
+                error_holder: list[BaseException] = []
+                self._pool_stop_event = stop
+                self._pool_owner_task = asyncio.create_task(
+                    self._resource_owner_loop(ready, stop, error_holder),
+                    name="pr-sentinel-warm-resource-owner",
+                )
+                await ready.wait()
+                if error_holder:
+                    raise error_holder[0]
+
+        active_mcp = self._mcp_manager or self._warm_mcp
+        active_saver = self._checkpointer or self._warm_saver
+        if active_mcp is None or active_saver is None:
+            raise RuntimeError("Failed to initialize warm MCP or checkpointer resources.")
+        return active_mcp, active_saver
 
     def _save_task_sync(self, task: _StoredReviewTask, *, score: float | None = None) -> None:
         self._cache.save_task_record(
@@ -492,16 +564,17 @@ class ReviewGatewayService:
                     data_dict = ev_data if isinstance(ev_data, dict) else {"value": ev_data}
                     await self._publish_event(stored, ev_name, data_dict)
 
+                active_mcp, active_saver = await self._ensure_warm_resources()
                 tracer = self._build_review_tracer(stored)
                 result: ReviewRunResult = await start_pr_review(
                     bundle,
                     thread_id=stored.review_id,
-                    mcp_manager=self._mcp_manager,
+                    mcp_manager=active_mcp,
                     server_configs=self._server_configs,
                     llm=self._llm,
                     model_router=self._model_router,
                     memory_store=self._memory_store,
-                    checkpointer=self._checkpointer,
+                    checkpointer=active_saver,
                     checkpointer_backend=self._checkpointer_backend,
                     postgres_dsn=self._settings.postgres_dsn,
                     use_llm=req.use_llm,
@@ -637,16 +710,17 @@ class ReviewGatewayService:
                     data_dict = ev_data if isinstance(ev_data, dict) else {"value": ev_data}
                     await self._publish_event(stored, ev_name, data_dict)
 
+                active_mcp, active_saver = await self._ensure_warm_resources()
                 tracer = self._build_review_tracer(stored)
                 result = await resume_pr_review(
                     stored.review_id,
                     decision,
-                    mcp_manager=self._mcp_manager,
+                    mcp_manager=active_mcp,
                     server_configs=self._server_configs,
                     llm=self._llm,
                     model_router=self._model_router,
                     memory_store=self._memory_store,
-                    checkpointer=self._checkpointer,
+                    checkpointer=active_saver,
                     checkpointer_backend=self._checkpointer_backend,
                     postgres_dsn=self._settings.postgres_dsn,
                     use_llm=stored.use_llm,
@@ -702,7 +776,7 @@ class ReviewGatewayService:
             raise ReviewNotFoundError(f"Review '{review_id}' not found.")
         return await get_review_history(
             review_id,
-            checkpointer=self._checkpointer,
+            checkpointer=self._checkpointer or self._warm_saver,
             checkpointer_backend=self._checkpointer_backend,
             postgres_dsn=self._settings.postgres_dsn,
             limit=limit,
@@ -835,12 +909,17 @@ class ReviewGatewayService:
         return await asyncio.to_thread(self._memory_store.deactivate_memory, memory_id)
 
     async def shutdown(self) -> None:
-        """Cancel any in-flight background review tasks cleanly during ASGI shutdown."""
+        """Cancel in-flight tasks and cleanly close warm MCP/checkpointer pools on shutdown."""
         pending = list(self._bg_tasks)
         for task in pending:
             task.cancel()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
+        if self._pool_stop_event is not None and self._pool_owner_task is not None:
+            self._pool_stop_event.set()
+            await asyncio.gather(self._pool_owner_task, return_exceptions=True)
+            self._pool_owner_task = None
+            self._pool_stop_event = None
         close_obs = getattr(self._observability_backend, "close", None)
         if callable(close_obs):
             await asyncio.to_thread(close_obs)
