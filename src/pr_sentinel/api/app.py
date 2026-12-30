@@ -26,6 +26,7 @@ from pr_sentinel.infra.redis_cache import (
     DEFAULT_LOCK_TTL_SEC,
     ReviewCacheBackend,
 )
+from pr_sentinel.integrations.github_publisher import GitHubReviewPublisherProtocol
 from pr_sentinel.llm.client import LLMClient
 from pr_sentinel.llm.model_router import ModelRouter
 from pr_sentinel.memory.repo_memory import RepoMemoryStore
@@ -50,6 +51,9 @@ def create_app(
     sse_heartbeat_sec: float = 15.0,
     api_auth_key: str | None = None,
     github_webhook_secret: str | None = None,
+    github_publisher: GitHubReviewPublisherProtocol | None = None,
+    github_writeback_enabled: bool | None = None,
+    public_web_url: str | None = None,
     rate_limit_requests: int | None = None,
     rate_limit_window_sec: int | None = None,
     serve_frontend: bool = True,
@@ -74,6 +78,9 @@ def create_app(
         sse_heartbeat_sec=sse_heartbeat_sec,
         api_auth_key=api_auth_key,
         github_webhook_secret=github_webhook_secret,
+        github_publisher=github_publisher,
+        github_writeback_enabled=github_writeback_enabled,
+        public_web_url=public_web_url,
         rate_limit_requests=rate_limit_requests,
         rate_limit_window_sec=rate_limit_window_sec,
     )

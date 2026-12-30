@@ -68,6 +68,17 @@ export default function App() {
 
   const unsubscribeRef = useRef<(() => void) | null>(null);
   const lastSeqRef = useRef<number>(0);
+  const deepLinkAppliedRef = useRef<boolean>(false);
+
+  const syncReviewIdUrl = useCallback((reviewId: string) => {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set("review_id", reviewId);
+      window.history.replaceState({}, "", url.toString());
+    } catch {
+      // Ignore in non-browser environments
+    }
+  }, []);
 
   const stopStream = useCallback(() => {
     unsubscribeRef.current?.();
@@ -191,6 +202,7 @@ export default function App() {
     try {
       const task = await submitReview(req, apiKey);
       setActiveTask(task);
+      syncReviewIdUrl(task.review_id);
       setActiveTab(task.cache_hit ? "report" : "stream");
       await refreshHealthAndList();
       attachStream(task.review_id, 0);
@@ -201,26 +213,48 @@ export default function App() {
     }
   }
 
-  async function handleSelectReview(reviewId: string) {
-    setErrorBanner(null);
-    stopStream();
-    setEvents([]);
-    setCheckpoints([]);
-    setLiveNodes([]);
-    setLiveEdges([]);
-    setLiveRelatedTests([]);
-    setLiveSandboxStatus(undefined);
-    lastSeqRef.current = 0;
+  const handleSelectReview = useCallback(
+    async (reviewId: string) => {
+      setErrorBanner(null);
+      stopStream();
+      setEvents([]);
+      setCheckpoints([]);
+      setLiveNodes([]);
+      setLiveEdges([]);
+      setLiveRelatedTests([]);
+      setLiveSandboxStatus(undefined);
+      lastSeqRef.current = 0;
 
+      try {
+        const task = await getReview(reviewId, apiKey);
+        setActiveTask(task);
+        syncReviewIdUrl(reviewId);
+        if (task.status === "completed" && task.report) {
+          setActiveTab("report");
+        }
+        attachStream(reviewId, 0);
+        void loadCheckpoints(reviewId);
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [apiKey, attachStream, loadCheckpoints, stopStream, syncReviewIdUrl],
+  );
+
+  // Support deep-links from GitHub PR Sticky Comments (`/?review_id=rev-...`)
+  useEffect(() => {
+    if (deepLinkAppliedRef.current) return;
     try {
-      const task = await getReview(reviewId, apiKey);
-      setActiveTask(task);
-      attachStream(reviewId, 0);
-      void loadCheckpoints(reviewId);
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      const params = new URLSearchParams(window.location.search);
+      const targetId = params.get("review_id")?.trim();
+      if (targetId) {
+        deepLinkAppliedRef.current = true;
+        void handleSelectReview(targetId);
+      }
+    } catch {
+      // Ignore invalid URL environments
     }
-  }
+  }, [handleSelectReview]);
 
   async function handleHitlDecision(decision: HITLDecisionRequest) {
     if (!activeTask) return;

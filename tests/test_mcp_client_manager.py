@@ -221,3 +221,64 @@ async def test_strict_required_servers_raises_when_non_optional_fails() -> None:
     manager = MCPClientManager([bad_required], strict_required_servers=True)
     with pytest.raises(RuntimeError, match="Failed to start/initialize MCP server"):
         await manager.connect_all()
+
+
+async def test_same_server_concurrent_calls_multiplex_without_serial_lock() -> None:
+    """Verify two concurrent calls to the same MCP server overlap instead of serializing."""
+    from mcp.types import CallToolResult, TextContent
+
+    active = 0
+    peak = 0
+
+    class _ConcurrentSession:
+        async def call_tool(self, name: str, args: dict[str, Any]) -> CallToolResult:
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            try:
+                await asyncio.sleep(0.12)
+                return CallToolResult(
+                    content=[TextContent(type="text", text=f'{{"tool": "{name}"}}')],
+                    isError=False,
+                )
+            finally:
+                active -= 1
+
+    async with MCPClientManager(default_mcp_server_configs()) as manager:
+        # 1. Real stdio JSON-RPC multiplexing on ast-impact
+        live_a, live_b = await asyncio.gather(
+            manager.call_tool(
+                "parse_changed_symbols",
+                {
+                    "repo_path": str(REPO_ROOT),
+                    "file_path": "src/pr_sentinel/ingestion/diff_parser.py",
+                    "diff_hunks": [{"start_line": 449, "end_line": 459}],
+                },
+            ),
+            manager.call_tool(
+                "find_callers",
+                {
+                    "repo_path": str(REPO_ROOT),
+                    "symbol_name": "parse_unified_diff",
+                },
+            ),
+        )
+        assert live_a.status == "ok"
+        assert live_b.status == "ok"
+
+        # 2. Prove two tools on docker-sandbox overlap concurrently (peak >= 2)
+        sbx_conn = manager._connections["docker-sandbox"]
+        sbx_conn.session = _ConcurrentSession()  # type: ignore[assignment]
+        res_pytest, res_static = await asyncio.gather(
+            manager.call_tool(
+                "run_targeted_pytest",
+                {"repo_path": str(REPO_ROOT), "test_targets": ["tests/test_settings.py"]},
+            ),
+            manager.call_tool(
+                "run_static_analysis",
+                {"repo_path": str(REPO_ROOT), "file_paths": ["src/pr_sentinel/config/settings.py"]},
+            ),
+        )
+        assert res_pytest.status == "ok"
+        assert res_static.status == "ok"
+        assert peak >= 2

@@ -53,9 +53,16 @@ from pr_sentinel.infra.redis_cache import (
     build_review_cache_key,
     build_review_lock_key,
 )
-from pr_sentinel.ingestion.github_loader import GitHubPRLoader
+from pr_sentinel.ingestion.github_loader import GitHubPRLoader, parse_github_pr_url
 from pr_sentinel.ingestion.local_git_loader import LocalGitLoader
-from pr_sentinel.ingestion.models import PRDiffBundle
+from pr_sentinel.ingestion.models import PRDiffBundle, PRMetadata
+from pr_sentinel.integrations.github_publisher import (
+    GitHubPRTarget,
+    GitHubReviewPublisher,
+    GitHubReviewPublisherProtocol,
+    GitHubWritebackResult,
+    WritebackStage,
+)
 from pr_sentinel.llm.client import LLMClient
 from pr_sentinel.llm.model_router import ModelRouter
 from pr_sentinel.memory.repo_memory import (
@@ -107,6 +114,9 @@ class _StoredReviewTask(BaseModel):
     events_count: int = 0
     interrupt_payload: HITLInterruptPayload | None = None
     report: ReviewReport | None = None
+    github_target: GitHubPRTarget | None = None
+    publish_to_github: bool = False
+    github_writeback: GitHubWritebackResult | None = None
     error: str | None = None
 
     def to_response(self, *, deduplicated_override: bool | None = None) -> ReviewTaskResponse:
@@ -132,6 +142,7 @@ class _StoredReviewTask(BaseModel):
             events_count=self.events_count,
             interrupt_payload=self.interrupt_payload,
             report=self.report,
+            github_writeback=self.github_writeback,
             error=self.error,
         )
 
@@ -160,6 +171,9 @@ class ReviewGatewayService:
         sse_heartbeat_sec: float = 15.0,
         api_auth_key: str | None = None,
         github_webhook_secret: str | None = None,
+        github_publisher: GitHubReviewPublisherProtocol | None = None,
+        github_writeback_enabled: bool | None = None,
+        public_web_url: str | None = None,
         rate_limit_requests: int | None = None,
         rate_limit_window_sec: int | None = None,
     ) -> None:
@@ -198,6 +212,21 @@ class ReviewGatewayService:
             github_webhook_secret.strip()
             if github_webhook_secret is not None
             else self._settings.github_webhook_secret.get_secret_value().strip()
+        )
+        self._github_writeback_enabled = (
+            github_writeback_enabled
+            if github_writeback_enabled is not None
+            else self._settings.github_writeback_enabled
+        )
+        self._public_web_url = (
+            public_web_url.strip()
+            if public_web_url is not None
+            else self._settings.public_web_url.strip()
+        )
+        self._github_publisher: GitHubReviewPublisherProtocol = (
+            github_publisher
+            if github_publisher is not None
+            else GitHubReviewPublisher(settings=self._settings)
         )
         self._rate_limit_requests = (
             rate_limit_requests
@@ -240,6 +269,109 @@ class ReviewGatewayService:
     @property
     def github_webhook_secret(self) -> str:
         return self._github_webhook_secret
+
+    def _review_web_url(self, review_id: str) -> str | None:
+        base = self._public_web_url.rstrip("/")
+        if not base:
+            return None
+        return f"{base}/?review_id={review_id}"
+
+    def _resolve_github_target(
+        self,
+        req: CreateReviewRequest,
+        meta: PRMetadata,
+    ) -> GitHubPRTarget | None:
+        repo_name = (req.github_repo_full_name or "").strip()
+        pr_number = req.github_pr_number
+        head_sha = (req.github_head_sha or meta.head_sha or "").strip()
+
+        if req.pr_url and (not repo_name or pr_number is None):
+            try:
+                parsed = parse_github_pr_url(req.pr_url)
+                repo_name = repo_name or parsed.repo_full_name
+                pr_number = pr_number or parsed.number
+            except ValueError:
+                pass
+
+        if not repo_name and meta.source == "github_pr":
+            repo_name = meta.repo_full_name
+        if pr_number is None and meta.pr_number is not None:
+            pr_number = meta.pr_number
+
+        if not repo_name or pr_number is None or not head_sha:
+            return None
+        return GitHubPRTarget.from_repo_and_pr(repo_name, pr_number, head_sha)
+
+    async def _maybe_publish_github(
+        self,
+        stored: _StoredReviewTask,
+        *,
+        stage: WritebackStage,
+        interrupt_payload: HITLInterruptPayload | None = None,
+        report: ReviewReport | None = None,
+        error_message: str | None = None,
+    ) -> GitHubWritebackResult | None:
+        """Non-fatally publish Sticky PR Comment and Commit Status to GitHub when enabled."""
+        if not stored.publish_to_github or stored.github_target is None:
+            return None
+
+        target = stored.github_target
+        target_url = self._review_web_url(stored.review_id)
+        try:
+            if stage == "queued":
+                res = await asyncio.to_thread(
+                    self._github_publisher.publish_pending,
+                    target,
+                    review_id=stored.review_id,
+                    target_url=target_url,
+                )
+            elif stage == "interrupted" and interrupt_payload is not None:
+                res = await asyncio.to_thread(
+                    self._github_publisher.publish_hitl_interrupt,
+                    target,
+                    review_id=stored.review_id,
+                    interrupt_payload=interrupt_payload,
+                    target_url=target_url,
+                )
+            elif stage == "completed" and report is not None:
+                res = await asyncio.to_thread(
+                    self._github_publisher.publish_report,
+                    target,
+                    review_id=stored.review_id,
+                    report=report,
+                    target_url=target_url,
+                )
+            elif stage == "failed":
+                res = await asyncio.to_thread(
+                    self._github_publisher.publish_failure,
+                    target,
+                    review_id=stored.review_id,
+                    error_message=error_message or "Unknown review execution error.",
+                    target_url=target_url,
+                )
+            else:
+                return None
+        except Exception as exc:
+            logger.warning(
+                "github_writeback_unexpected_error review_id=%s stage=%s err=%s",
+                stored.review_id,
+                stage,
+                exc,
+            )
+            res = GitHubWritebackResult(
+                published=False,
+                stage=stage,
+                error=str(exc),
+            )
+
+        stored.github_writeback = res
+        await self._save_task(stored)
+        if not res.skipped:
+            event_name = (
+                "github_writeback_succeeded" if res.published else "github_writeback_failed"
+            )
+            await self._publish_event(stored, event_name, res.model_dump())
+        return res
 
     async def _resource_owner_loop(
         self,
@@ -430,6 +562,13 @@ class ReviewGatewayService:
         )
 
         # 1. Idempotent Redis cache lookup
+        github_target = self._resolve_github_target(req, meta)
+        publish_to_github = (
+            req.publish_to_github
+            if req.publish_to_github is not None
+            else self._github_writeback_enabled
+        ) and github_target is not None
+
         if not req.bypass_cache:
             cached_report = await asyncio.to_thread(self._cache.get_cached_report, cache_key)
             if cached_report is not None:
@@ -449,6 +588,8 @@ class ReviewGatewayService:
                     use_llm=req.use_llm,
                     cache_hit=True,
                     report=cached_report,
+                    github_target=github_target,
+                    publish_to_github=publish_to_github,
                 )
                 await self._save_task(stored, score=time.time())
                 await self._publish_event(
@@ -460,6 +601,11 @@ class ReviewGatewayService:
                         "overall_risk": cached_report.overall_risk,
                         "findings_count": len(cached_report.findings),
                     },
+                )
+                await self._maybe_publish_github(
+                    stored,
+                    stage="completed",
+                    report=cached_report,
                 )
                 await self._publish_event(
                     stored,
@@ -505,6 +651,8 @@ class ReviewGatewayService:
             created_at=now_iso,
             updated_at=now_iso,
             use_llm=req.use_llm,
+            github_target=github_target,
+            publish_to_github=publish_to_github,
         )
         await self._save_task(stored, score=time.time())
         await self._publish_event(
@@ -554,6 +702,7 @@ class ReviewGatewayService:
                         "enable_hitl": req.enable_hitl,
                     },
                 )
+                await self._maybe_publish_github(stored, stage="queued")
 
                 async def _on_graph_event(payload: dict[str, Any]) -> None:
                     ev_name = str(payload.get("event", "node_completed"))
@@ -592,6 +741,11 @@ class ReviewGatewayService:
             stored.status = "failed"
             stored.error = str(exc)
             await self._save_task(stored)
+            await self._maybe_publish_github(
+                stored,
+                stage="failed",
+                error_message=str(exc),
+            )
             await self._publish_event(
                 stored,
                 "review_failed",
@@ -613,8 +767,13 @@ class ReviewGatewayService:
         if result.status == "interrupted":
             stored.status = "interrupted"
             stored.interrupt_payload = result.interrupt_payload
-            # Persist interrupted state BEFORE publishing `hitl_required` (strict happens-before)
+            # Persist interrupted state & publish GitHub HITL card BEFORE `hitl_required`
             await self._save_task(stored)
+            await self._maybe_publish_github(
+                stored,
+                stage="interrupted",
+                interrupt_payload=result.interrupt_payload,
+            )
             await self._publish_event(
                 stored,
                 "hitl_required",
@@ -636,8 +795,13 @@ class ReviewGatewayService:
                 result.report,
                 ttl_sec=self._cache_ttl_sec,
             )
-        # Persist completed state & report BEFORE publishing `review_completed`
+        # Persist completed state & publish GitHub final Sticky Comment BEFORE `review_completed`
         await self._save_task(stored)
+        await self._maybe_publish_github(
+            stored,
+            stage="completed",
+            report=result.report,
+        )
         await self._publish_event(
             stored,
             "review_completed",
@@ -733,6 +897,11 @@ class ReviewGatewayService:
             stored.status = "failed"
             stored.error = str(exc)
             await self._save_task(stored)
+            await self._maybe_publish_github(
+                stored,
+                stage="failed",
+                error_message=str(exc),
+            )
             await self._publish_event(
                 stored,
                 "review_failed",
@@ -923,6 +1092,9 @@ class ReviewGatewayService:
         close_obs = getattr(self._observability_backend, "close", None)
         if callable(close_obs):
             await asyncio.to_thread(close_obs)
+        close_gh = getattr(self._github_publisher, "close", None)
+        if callable(close_gh):
+            close_gh()
         close_fn = getattr(self._cache, "close", None)
         if callable(close_fn):
             close_fn()

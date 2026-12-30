@@ -12,6 +12,7 @@ from pr_sentinel.agent.state import (
     HumanAction,
     ReviewReport,
 )
+from pr_sentinel.integrations.github_publisher import GitHubWritebackResult
 from pr_sentinel.memory.repo_memory import MemoryEntry, MemoryKind, MemoryRecallHit
 
 ReviewTaskStatus = Literal["queued", "running", "interrupted", "completed", "failed"]
@@ -37,6 +38,11 @@ class CreateReviewRequest(BaseModel):
     sandbox_timeout_sec: int = Field(default=60, ge=5, le=600)
     max_call_depth: int = Field(default=2, ge=1, le=4)
     max_iterations: int | None = Field(default=None, ge=1, le=20)
+    # Optional GitHub PR writeback overrides (used by webhooks or explicit API calls)
+    publish_to_github: bool | None = None
+    github_repo_full_name: str | None = None
+    github_pr_number: int | None = Field(default=None, ge=1)
+    github_head_sha: str | None = None
 
     @model_validator(mode="after")
     def _validate_source_fields(self) -> CreateReviewRequest:
@@ -76,6 +82,7 @@ class ReviewTaskResponse(BaseModel):
     events_count: int = 0
     interrupt_payload: HITLInterruptPayload | None = None
     report: ReviewReport | None = None
+    github_writeback: GitHubWritebackResult | None = None
     error: str | None = None
 
 

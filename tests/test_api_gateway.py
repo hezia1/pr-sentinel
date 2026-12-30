@@ -799,5 +799,272 @@ async def test_single_process_spa_hosting_serves_index_and_api_routes(tmp_path: 
         await app.state.gateway_service.shutdown()
 
 
+async def test_github_webhook_hitl_and_resume_lifecycle_writeback(
+    gateway_demo_repo: Path,
+) -> None:
+    """Webhook -> HITL pause -> human resume triggers pending, HITL card, and final writeback."""
+    from pr_sentinel.agent.state import HITLInterruptPayload
+    from pr_sentinel.integrations.github_publisher import (
+        GitHubPRTarget,
+        GitHubWritebackResult,
+    )
+
+    recorded_calls: list[tuple[str, GitHubPRTarget, str | None]] = []
+
+    class _RecordingPublisher:
+        def publish_pending(
+            self,
+            target: GitHubPRTarget,
+            *,
+            review_id: str,
+            target_url: str | None = None,
+        ) -> GitHubWritebackResult:
+            recorded_calls.append(("pending", target, target_url))
+            return GitHubWritebackResult(
+                published=True,
+                stage="queued",
+                comment_action="skipped",
+                commit_status="pending",
+                status_updated=True,
+            )
+
+        def publish_hitl_interrupt(
+            self,
+            target: GitHubPRTarget,
+            *,
+            review_id: str,
+            interrupt_payload: HITLInterruptPayload,
+            target_url: str | None = None,
+        ) -> GitHubWritebackResult:
+            recorded_calls.append(("interrupted", target, target_url))
+            return GitHubWritebackResult(
+                published=True,
+                stage="interrupted",
+                comment_action="created",
+                comment_id=501,
+                commit_status="pending",
+                status_updated=True,
+            )
+
+        def publish_report(
+            self,
+            target: GitHubPRTarget,
+            *,
+            review_id: str,
+            report: ReviewReport,
+            target_url: str | None = None,
+        ) -> GitHubWritebackResult:
+            recorded_calls.append(("completed", target, target_url))
+            return GitHubWritebackResult(
+                published=True,
+                stage="completed",
+                comment_action="updated",
+                comment_id=501,
+                commit_status="success",
+                status_updated=True,
+            )
+
+        def publish_failure(
+            self,
+            target: GitHubPRTarget,
+            *,
+            review_id: str,
+            error_message: str,
+            target_url: str | None = None,
+        ) -> GitHubWritebackResult:
+            recorded_calls.append(("failed", target, target_url))
+            return GitHubWritebackResult(
+                published=True,
+                stage="failed",
+                comment_action="updated",
+                comment_id=501,
+                commit_status="error",
+                status_updated=True,
+            )
+
+    secret = "whsec_hitl_writeback"
+    app = create_app(
+        cache=InMemoryReviewCache(),
+        memory_store=InMemoryRepoMemoryStore(),
+        observability_backend=NoOpObservabilityBackend(),
+        checkpointer=MemorySaver(),
+        github_webhook_secret=secret,
+        github_publisher=_RecordingPublisher(),
+        github_writeback_enabled=True,
+        public_web_url="https://sentinel.example.com",
+        serve_frontend=False,
+    )
+
+    def _sign(raw_bytes: bytes) -> str:
+        return "sha256=" + hmac.new(secret.encode("utf-8"), raw_bytes, hashlib.sha256).hexdigest()
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            pr_body = json.dumps(
+                {
+                    "action": "opened",
+                    "local_repo_path": str(gateway_demo_repo),
+                    "use_llm": False,
+                    "enable_sandbox": False,
+                    "enable_hitl": True,
+                    "repository": {"full_name": "acme/shop"},
+                    "pull_request": {
+                        "number": 88,
+                        "draft": False,
+                        "html_url": "https://github.com/acme/shop/pull/88",
+                        "base": {"ref": "main"},
+                        "head": {"ref": "feat/token-prefix", "sha": "deadbeef88"},
+                    },
+                }
+            ).encode("utf-8")
+            resp = await client.post(
+                "/api/v1/webhooks/github",
+                content=pr_body,
+                headers={
+                    "X-GitHub-Event": "pull_request",
+                    "X-Hub-Signature-256": _sign(pr_body),
+                },
+            )
+            assert resp.status_code == 202
+            rid = resp.json()["review"]["review_id"]
+
+            # 1. Stream until HITL interrupt: writeback already ran BEFORE hitl_required
+            sse_hitl = await client.get(f"/api/v1/reviews/{rid}/stream")
+            ev_names = [e["event"] for e in _parse_sse(sse_hitl.text)]
+            assert "github_writeback_succeeded" in ev_names
+            assert "hitl_required" in ev_names
+
+            task_paused = (await client.get(f"/api/v1/reviews/{rid}")).json()
+            assert task_paused["status"] == "interrupted"
+            assert task_paused["github_writeback"]["comment_action"] == "created"
+            assert task_paused["github_writeback"]["stage"] == "interrupted"
+
+            # 2. Submit HITL approval and stream to completion
+            resume_resp = await client.post(
+                f"/api/v1/reviews/{rid}/decision",
+                json={"action": "approve", "reviewer": "tech-lead", "comment": "Ship with guard"},
+            )
+            assert resume_resp.status_code == 202
+            sse_done = await client.get(f"/api/v1/reviews/{rid}/stream")
+            assert "review_completed" in sse_done.text
+
+            task_done = (await client.get(f"/api/v1/reviews/{rid}")).json()
+            assert task_done["status"] == "completed"
+            assert task_done["github_writeback"]["stage"] == "completed"
+            assert task_done["github_writeback"]["comment_action"] == "updated"
+
+            stages = [stage for stage, _, _ in recorded_calls]
+            assert stages == ["pending", "interrupted", "completed"]
+            for _, target, url in recorded_calls:
+                assert target.owner == "acme"
+                assert target.repo == "shop"
+                assert target.pr_number == 88
+                assert target.head_sha == "deadbeef88"
+                assert url == f"https://sentinel.example.com/?review_id={rid}"
+    finally:
+        await app.state.gateway_service.shutdown()
+
+
+async def test_github_writeback_failure_does_not_fail_review_task(
+    gateway_demo_repo: Path,
+) -> None:
+    """A failing GitHub publisher emits `github_writeback_failed` but keeps task `completed`."""
+    from pr_sentinel.agent.state import HITLInterruptPayload
+    from pr_sentinel.integrations.github_publisher import (
+        GitHubPRTarget,
+        GitHubWritebackResult,
+    )
+
+    class _ExplodingPublisher:
+        def publish_pending(
+            self,
+            target: GitHubPRTarget,
+            *,
+            review_id: str,
+            target_url: str | None = None,
+        ) -> GitHubWritebackResult:
+            raise RuntimeError("simulated 403 forbidden")
+
+        def publish_hitl_interrupt(
+            self,
+            target: GitHubPRTarget,
+            *,
+            review_id: str,
+            interrupt_payload: HITLInterruptPayload,
+            target_url: str | None = None,
+        ) -> GitHubWritebackResult:
+            raise RuntimeError("simulated 403 forbidden")
+
+        def publish_report(
+            self,
+            target: GitHubPRTarget,
+            *,
+            review_id: str,
+            report: ReviewReport,
+            target_url: str | None = None,
+        ) -> GitHubWritebackResult:
+            raise RuntimeError("simulated 403 forbidden")
+
+        def publish_failure(
+            self,
+            target: GitHubPRTarget,
+            *,
+            review_id: str,
+            error_message: str,
+            target_url: str | None = None,
+        ) -> GitHubWritebackResult:
+            raise RuntimeError("simulated 403 forbidden")
+
+    app = create_app(
+        cache=InMemoryReviewCache(),
+        memory_store=InMemoryRepoMemoryStore(),
+        observability_backend=NoOpObservabilityBackend(),
+        checkpointer=MemorySaver(),
+        github_publisher=_ExplodingPublisher(),
+        github_writeback_enabled=True,
+        serve_frontend=False,
+    )
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            r = await client.post(
+                "/api/v1/reviews",
+                json={
+                    "source": "local_git",
+                    "repo_path": str(gateway_demo_repo),
+                    "base_ref": "main",
+                    "head_ref": "feat/token-prefix",
+                    "use_llm": False,
+                    "enable_sandbox": False,
+                    "enable_hitl": False,
+                    "github_repo_full_name": "acme/shop",
+                    "github_pr_number": 99,
+                    "github_head_sha": "cafebabe99",
+                },
+            )
+            assert r.status_code == 202
+            rid = r.json()["review_id"]
+
+            sse = await client.get(f"/api/v1/reviews/{rid}/stream")
+            ev_names = [e["event"] for e in _parse_sse(sse.text)]
+            assert "github_writeback_failed" in ev_names
+            assert "review_completed" in ev_names
+
+            task = (await client.get(f"/api/v1/reviews/{rid}")).json()
+            assert task["status"] == "completed"
+            assert task["github_writeback"]["published"] is False
+            assert "403" in task["github_writeback"]["error"]
+
+            report_resp = await client.get(f"/api/v1/reviews/{rid}/report")
+            assert report_resp.status_code == 200
+    finally:
+        await app.state.gateway_service.shutdown()
+
+
 # Keep asyncio imported for pytest-asyncio compatibility checks if extended
 _ = asyncio

@@ -40,14 +40,14 @@ flowchart TB
 - [x] **M2：多源 Diff 接入与结构化解析**（GitHub REST API PR 拉取、本地 Git 分支 Diff、Unified Diff 精确行号解析与锁文件/二进制降噪过滤）
 - [x] **M3：MCP 协议与 `git-archaeology-mcp`**（FastMCP `stdio` Server、文件热点 Churn & 历史 Revert 统计、Bug Commit 检索、Blame 上下文）
 - [x] **M4：`ast-impact-mcp`（Tree-sitter 调用链）**（插件化 AST 解析接口、Python 变更符号提取、1–N 跳跨文件反向调用图、关联 `pytest` 单测精准映射）
-- [x] **M5：`docker-sandbox-mcp`（安全隔离沙箱）**（`--network=none` / 只读挂载 / CPU+内存+PIDs 限额 / 非 root / 60s 强杀销毁、Pytest 与 Ruff/Mypy 诊断）
-- [x] **M6：统一 `MCPClientManager` 桥接层**（3 个 MCP Server 生命周期管理、动态发现转 Function Calling Schema、超时与单 Server 优雅降级）
+- [x] **M5：`docker-sandbox-mcp`（安全隔离沙箱）**（`--network=none` / 只读挂载 + `auto` 模式按需切换独立临时快照防写冲突 / CPU+内存+PIDs 限额 / 非 root / 60s 强杀销毁、Pytest 与 Ruff/Mypy 并发诊断）
+- [x] **M6：统一 `MCPClientManager` 桥接层**（3 个 MCP Server 生命周期管理、单服务多路并发信号量 + 生命周期锁、动态发现转 Function Calling Schema、超时与单 Server 优雅降级）
 - [x] **M7：LangGraph 核心状态机 MVP**（强类型 `ReviewState`、并行 Fan-out/Fan-in、端到端证据链结构化 JSON 审查报告）
 - [x] **M8：反思循环与 `AgentHarness` 护栏中间件**（`Skeptic_Reviewer` 幻觉过滤与反思打回、Schema 自修正、工具报错重试、Doom Loop 指纹纠偏、85% 硬预算收敛）
 - [x] **M9：状态持久化与 HITL 人工审批流**（PostgreSQL Checkpointer + 严格 msgpack 白名单、`HITL_Gate` `interrupt()` 挂起、跨进程 `Command(resume=...)` 与 Time-Travel 回溯）
 - [x] **M10：Tool Output Offloading 与上下文压缩**（超 1500 Token 日志落盘卸载与 `read_artifact` 回查、保工具配对滑动窗口、`<untrusted_code_diff>` 防 Prompt 注入）
 - [x] **M11：长期记忆（`pgvector`）与模型分级路由**（`pgvector` `<=>` 向量空间隔离、结构化降级、指纹去重合并、时间衰减/TTL/软删除、误报抑制闭环与 `ModelRouter` 强/轻模型分级路由）
-- [x] **M12：FastAPI 后端网关、SSE 流式与 Redis 治理**（异步 REST + Redis Streams 跨 Worker SSE 流与 `Last-Event-ID` 续传、Redis 缓存 + Lua 原子分布式锁 + Lua 滑动窗口限流 + 可选 API Key 鉴权 + GitHub Webhook HMAC-SHA256 验签 + 常驻热 MCP/Checkpointer 连接池 + 单进程托管前端 SPA）
+- [x] **M12：FastAPI 后端网关、SSE 流式与 Redis 治理**（异步 REST + Redis Streams 跨 Worker SSE 流与 `Last-Event-ID` 续传、Redis 缓存 + Lua 原子分布式锁 + Lua 滑动窗口限流 + 可选 API Key 鉴权 + GitHub Webhook HMAC-SHA256 验签与 Sticky PR Comment / Commit Status 闭环自动回写 + 常驻热 MCP/Checkpointer 连接池 + 单进程托管前端 SPA）
 - [x] **M13：Langfuse 全链路可观测性集成**（Langfuse v2 Batch Ingestion、真实起止时间瀑布图、Node/MCP Span、强/轻模型 Token Generation、HITL 人工反馈 Score、指数退避重试与有界异步刷盘队列）
 - [x] **M14：React + TS 前端工作台与调用链可视化**（Vite + React 19 + TS + Tailwind v4 + React Flow + Dagre 自动分层拓扑图、实时 SSE 推理流、HITL 在线审批台、Diff 高亮、Time-Travel 状态回溯、`pgvector` 记忆管理与 Vitest 测试）
 - [x] **M15：Golden Dataset、Harness 消融评测与文档**（60 条多仓基准评测集、3 组架构消融实验、客观指标自动报告与真实开源 PR 采集工具）
@@ -90,6 +90,7 @@ pr-sentinel/
 │   ├── core/                   # 公共日志与核心工具
 │   ├── infra/                  # 健康检查、Redis 缓存/锁/Streams/限流、Langfuse 观测
 │   ├── ingestion/              # GitHub PR / 本地 Git Diff 接入与解析降噪
+│   ├── integrations/           # GitHub Sticky PR Comment 与 Commit Status 合并门禁回写
 │   ├── mcp_servers/            # git-archaeology / ast-impact / docker-sandbox MCP Servers
 │   ├── agent/                  # MCPClientManager、LangGraph 状态机、Checkpointer、HITL
 │   ├── harness/                # 护栏中间件、大日志落盘卸载、滑动窗口压缩、防注入

@@ -95,7 +95,8 @@ class _ManagedServerConnection:
     config: MCPServerConfig
     stack: AsyncExitStack
     session: ClientSession
-    call_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    in_flight_semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(8))
+    lifecycle_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 def default_mcp_server_configs(python_executable: str | None = None) -> list[MCPServerConfig]:
@@ -176,6 +177,7 @@ class MCPClientManager:
         server_configs: Sequence[MCPServerConfig] | None = None,
         *,
         strict_required_servers: bool = False,
+        max_in_flight_per_server: int = 8,
     ) -> None:
         configs = (
             list(server_configs)
@@ -190,6 +192,7 @@ class MCPClientManager:
 
         self._configs: dict[str, MCPServerConfig] = {cfg.name: cfg for cfg in configs}
         self._strict_required = strict_required_servers
+        self._max_in_flight_per_server = max(1, max_in_flight_per_server)
         self._connections: dict[str, _ManagedServerConnection] = {}
         self._statuses: dict[str, MCPServerStatus] = {
             cfg.name: MCPServerStatus(name=cfg.name, state="disconnected") for cfg in configs
@@ -290,6 +293,7 @@ class MCPClientManager:
             config=cfg,
             stack=stack,
             session=session,
+            in_flight_semaphore=asyncio.Semaphore(self._max_in_flight_per_server),
         )
         self._statuses[cfg.name] = MCPServerStatus(
             name=cfg.name,
@@ -304,8 +308,9 @@ class MCPClientManager:
         """Close a failing server connection and mark it degraded without impacting siblings."""
         conn = self._connections.pop(server_name, None)
         if conn is not None:
-            with contextlib.suppress(Exception):
-                await conn.stack.aclose()
+            async with conn.lifecycle_lock:
+                with contextlib.suppress(Exception):
+                    await conn.stack.aclose()
 
         previous = self._statuses.get(server_name)
         self._statuses[server_name] = MCPServerStatus(
@@ -417,7 +422,7 @@ class MCPClientManager:
         )
 
         try:
-            async with conn.call_lock:
+            async with conn.in_flight_semaphore:
                 mcp_result = await asyncio.wait_for(
                     conn.session.call_tool(tool_name, arguments),
                     timeout=effective_timeout,

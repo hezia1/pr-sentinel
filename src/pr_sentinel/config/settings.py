@@ -10,6 +10,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 AppEnv = Literal["development", "staging", "production", "test"]
+SandboxWorkspaceMode = Literal["ro_mount", "ephemeral_copy", "auto"]
+GitHubBlockRiskLevel = Literal["critical", "high", "none"]
 
 
 class Settings(BaseSettings):
@@ -62,6 +64,9 @@ class Settings(BaseSettings):
     # --- GitHub Integration ---
     github_token: SecretStr = Field(default=SecretStr(""))
     github_webhook_secret: SecretStr = Field(default=SecretStr(""))
+    github_writeback_enabled: bool = False
+    github_block_on_risk: GitHubBlockRiskLevel = "high"
+    public_web_url: str = "http://127.0.0.1:8000"
 
     # --- FastAPI Gateway Auth & Rate Limiting (M12) ---
     api_auth_key: SecretStr = Field(default=SecretStr(""))
@@ -75,6 +80,8 @@ class Settings(BaseSettings):
     sandbox_cpu_limit: float = Field(default=1.0, gt=0.0, le=16.0)
     sandbox_pids_limit: int = Field(default=128, ge=16, le=2048)
     sandbox_max_concurrency: int = Field(default=3, ge=1, le=32)
+    sandbox_workspace_mode: SandboxWorkspaceMode = "auto"
+    sandbox_copy_max_mb: int = Field(default=200, ge=1, le=10_000)
     harness_max_iterations: int = Field(default=6, ge=1, le=30)
     harness_max_tokens: int = Field(default=120_000, ge=1_000)
     harness_max_wall_time_sec: int = Field(default=180, ge=10, le=3600)

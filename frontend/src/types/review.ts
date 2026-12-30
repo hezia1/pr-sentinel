@@ -198,6 +198,18 @@ export interface ReviewReport {
   execution_trace: NodeExecutionEvent[];
 }
 
+export interface GitHubWritebackResult {
+  published: boolean;
+  skipped: boolean;
+  stage: "queued" | "interrupted" | "completed" | "failed";
+  comment_action: "created" | "updated" | "skipped" | "failed";
+  comment_id?: number | null;
+  comment_url?: string | null;
+  commit_status?: "pending" | "success" | "failure" | "error" | null;
+  status_updated: boolean;
+  error?: string | null;
+}
+
 export interface ReviewTaskResponse {
   review_id: string;
   repo_full_name: string;
@@ -216,6 +228,7 @@ export interface ReviewTaskResponse {
   events_count: number;
   interrupt_payload?: HITLInterruptPayload | null;
   report?: ReviewReport | null;
+  github_writeback?: GitHubWritebackResult | null;
   error?: string | null;
 }
 

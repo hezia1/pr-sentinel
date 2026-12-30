@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import re
+import shutil
+import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
@@ -17,12 +21,14 @@ from requests.exceptions import ReadTimeout
 
 from pr_sentinel.config import Settings, get_settings
 from pr_sentinel.mcp_servers.docker_sandbox.models import (
+    ConfiguredWorkspaceMode,
     PytestRunResult,
     SandboxExecutionStatus,
     SandboxSecuritySpec,
     StaticAnalysisResult,
     StaticDiagnostic,
     StaticToolName,
+    WorkspaceIsolationMode,
 )
 from pr_sentinel.mcp_servers.docker_sandbox.parsers import (
     parse_mypy_output,
@@ -34,6 +40,21 @@ MAX_SANDBOX_TIMEOUT_SEC = 300
 MAX_TARGETS_PER_RUN = 50
 
 _SAFE_NODE_SELECTOR_RE = re.compile(r"^[A-Za-z0-9_.\-\[\],:= /]+$")
+_READ_ONLY_FS_RE = re.compile(r"(Read-only file system|Errno 30|\bEROFS\b)", re.IGNORECASE)
+_COPY_SKIP_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "node_modules",
+        "__pycache__",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        "dist",
+        "build",
+    }
+)
 
 
 class DockerSandboxError(RuntimeError):
@@ -102,6 +123,56 @@ def _validate_pytest_target(raw_target: str) -> str:
     if not selector_part or not _SAFE_NODE_SELECTOR_RE.match(selector_part):
         raise DockerSandboxError(f"Invalid pytest node selector in target: '{raw_target}'.")
     return f"{normalized_file}::{selector_part}"
+
+
+def _copy_repo_ephemeral(
+    repo_root: Path,
+    *,
+    max_copy_mb: int,
+) -> tuple[tempfile.TemporaryDirectory[str] | None, Path, str | None]:
+    """Create an isolated temporary workspace copy, enforcing a strict size guardrail."""
+    max_bytes = max(1, max_copy_mb) * 1024 * 1024
+    tmp_dir = tempfile.TemporaryDirectory(prefix="pr-sentinel-sbx-")
+    target_root = Path(tmp_dir.name) / "workspace"
+    target_root.mkdir(parents=True, exist_ok=True)
+    copied_bytes = 0
+
+    try:
+        for dirpath, dirnames, filenames in os.walk(repo_root, followlinks=False):
+            dirnames[:] = [d for d in dirnames if d not in _COPY_SKIP_DIRS]
+            rel_dir = Path(dirpath).relative_to(repo_root)
+            dst_dir = target_root / rel_dir
+            dst_dir.mkdir(parents=True, exist_ok=True)
+
+            for fname in filenames:
+                src_file = Path(dirpath) / fname
+                if src_file.is_symlink():
+                    continue
+                try:
+                    file_size = src_file.stat().st_size
+                except OSError:
+                    continue
+                copied_bytes += file_size
+                if copied_bytes > max_bytes:
+                    tmp_dir.cleanup()
+                    return (
+                        None,
+                        repo_root,
+                        (
+                            f"Repository copy exceeded sandbox_copy_max_mb ({max_copy_mb}MB); "
+                            "fell back to ro_mount."
+                        ),
+                    )
+                shutil.copy2(src_file, dst_dir / fname)
+    except OSError as exc:
+        tmp_dir.cleanup()
+        return (
+            None,
+            repo_root,
+            f"Failed to create ephemeral workspace copy ({exc}); fell back to ro_mount.",
+        )
+
+    return tmp_dir, target_root, None
 
 
 def _build_container_kwargs(
@@ -264,23 +335,75 @@ class DockerSandboxService:
         *,
         settings: Settings | None = None,
         runner: ContainerRunner | None = None,
+        parallel_static_tools: bool = True,
     ) -> None:
         self._settings = settings or get_settings()
         self._runner: ContainerRunner = runner or DockerSDKRunner(
             max_concurrency=self._settings.sandbox_max_concurrency
         )
+        self._parallel_static_tools = parallel_static_tools
 
-    def _build_security_spec(self, timeout_sec: int) -> SandboxSecuritySpec:
+    def _build_security_spec(
+        self,
+        timeout_sec: int,
+        *,
+        workspace_isolation_mode: WorkspaceIsolationMode = "ro_mount",
+        workspace_fallback_reason: str | None = None,
+    ) -> SandboxSecuritySpec:
         return SandboxSecuritySpec(
             image=self._settings.sandbox_image,
             network_mode="none",
             read_only_root=True,
-            workspace_read_only=True,
+            workspace_read_only=(workspace_isolation_mode == "ro_mount"),
+            workspace_isolation_mode=workspace_isolation_mode,
+            workspace_fallback_reason=workspace_fallback_reason,
             memory_limit=self._settings.sandbox_memory_limit,
             cpu_limit=self._settings.sandbox_cpu_limit,
             pids_limit=self._settings.sandbox_pids_limit,
             timeout_sec=timeout_sec,
         )
+
+    def _run_pytest_attempt(
+        self,
+        *,
+        repo_root: Path,
+        cmd: list[str],
+        effective_timeout: int,
+        isolation_mode: WorkspaceIsolationMode,
+        fallback_note: str | None = None,
+    ) -> tuple[ContainerExecutionResult, SandboxSecuritySpec]:
+        if isolation_mode == "ephemeral_copy":
+            tmp_dir, mount_root, copy_fallback = _copy_repo_ephemeral(
+                repo_root,
+                max_copy_mb=self._settings.sandbox_copy_max_mb,
+            )
+            if tmp_dir is None:
+                security = self._build_security_spec(
+                    effective_timeout,
+                    workspace_isolation_mode="ro_mount",
+                    workspace_fallback_reason=copy_fallback or fallback_note,
+                )
+                return (
+                    self._runner.run(repo_root=mount_root, command=cmd, security=security),
+                    security,
+                )
+            security = self._build_security_spec(
+                effective_timeout,
+                workspace_isolation_mode="ephemeral_copy",
+                workspace_fallback_reason=fallback_note,
+            )
+            try:
+                exec_res = self._runner.run(repo_root=mount_root, command=cmd, security=security)
+            finally:
+                tmp_dir.cleanup()
+            return exec_res, security
+
+        security = self._build_security_spec(
+            effective_timeout,
+            workspace_isolation_mode="ro_mount",
+            workspace_fallback_reason=fallback_note,
+        )
+        return self._runner.run(repo_root=repo_root, command=cmd, security=security), security
 
     def run_targeted_pytest(
         self,
@@ -289,6 +412,7 @@ class DockerSandboxService:
         *,
         commit_sha: str | None = None,
         timeout_sec: int | None = None,
+        workspace_mode: ConfiguredWorkspaceMode | None = None,
     ) -> PytestRunResult:
         """Execute targeted pytest cases in an offline, resource-capped Docker container."""
         if not test_targets:
@@ -309,7 +433,9 @@ class DockerSandboxService:
 
         repo_root = _validate_repo_dir(repo_path)
         validated_targets = [_validate_pytest_target(t) for t in test_targets]
-        security = self._build_security_spec(effective_timeout)
+        effective_mode: ConfiguredWorkspaceMode = (
+            workspace_mode if workspace_mode is not None else self._settings.sandbox_workspace_mode
+        )
 
         cmd = [
             "python",
@@ -323,7 +449,43 @@ class DockerSandboxService:
             "--",
             *validated_targets,
         ]
-        exec_res = self._runner.run(repo_root=repo_root, command=cmd, security=security)
+
+        initial_isolation: WorkspaceIsolationMode = (
+            "ephemeral_copy" if effective_mode == "ephemeral_copy" else "ro_mount"
+        )
+        exec_res, security = self._run_pytest_attempt(
+            repo_root=repo_root,
+            cmd=cmd,
+            effective_timeout=effective_timeout,
+            isolation_mode=initial_isolation,
+        )
+
+        # In `auto` mode, retry once in an isolated ephemeral copy on Read-only FS errors
+        if (
+            effective_mode == "auto"
+            and exec_res.degraded_reason is None
+            and not exec_res.timed_out
+            and exec_res.exit_code not in (0, None)
+            and _READ_ONLY_FS_RE.search(exec_res.output)
+        ):
+            retry_res, retry_security = self._run_pytest_attempt(
+                repo_root=repo_root,
+                cmd=cmd,
+                effective_timeout=effective_timeout,
+                isolation_mode="ephemeral_copy",
+                fallback_note=(
+                    "Retried in isolated ephemeral workspace copy after "
+                    "Read-only file system error."
+                ),
+            )
+            exec_res = ContainerExecutionResult(
+                exit_code=retry_res.exit_code,
+                output=retry_res.output,
+                timed_out=retry_res.timed_out,
+                duration_ms=round(exec_res.duration_ms + retry_res.duration_ms, 2),
+                degraded_reason=retry_res.degraded_reason,
+            )
+            security = retry_security
 
         if exec_res.degraded_reason is not None:
             return PytestRunResult(
@@ -401,14 +563,14 @@ class DockerSandboxService:
 
         repo_root = _validate_repo_dir(repo_path)
         validated_files = [_validate_relative_path(path) for path in file_paths]
-        security = self._build_security_spec(effective_timeout)
+        security = self._build_security_spec(
+            effective_timeout,
+            workspace_isolation_mode="ro_mount",
+        )
 
-        diagnostics: list[StaticDiagnostic] = []
-        total_duration_ms = 0.0
-
-        for tool in selected_tools:
+        def _build_static_cmd(tool: StaticToolName) -> list[str]:
             if tool == "ruff":
-                cmd = [
+                return [
                     "ruff",
                     "check",
                     "--output-format=json",
@@ -416,28 +578,52 @@ class DockerSandboxService:
                     "--",
                     *validated_files,
                 ]
-            else:
-                cmd = [
-                    "mypy",
-                    "--cache-dir=/tmp/.mypy_cache",
-                    "--show-error-codes",
-                    "--no-color-output",
-                    "--no-error-summary",
-                    "--ignore-missing-imports",
-                    "--",
-                    *validated_files,
-                ]
+            return [
+                "mypy",
+                "--cache-dir=/tmp/.mypy_cache",
+                "--show-error-codes",
+                "--no-color-output",
+                "--no-error-summary",
+                "--ignore-missing-imports",
+                "--",
+                *validated_files,
+            ]
 
-            exec_res = self._runner.run(repo_root=repo_root, command=cmd, security=security)
-            total_duration_ms += exec_res.duration_ms
+        def _exec_single(tool: StaticToolName) -> tuple[StaticToolName, ContainerExecutionResult]:
+            return (
+                tool,
+                self._runner.run(
+                    repo_root=repo_root,
+                    command=_build_static_cmd(tool),
+                    security=security,
+                ),
+            )
 
+        wall_start = time.perf_counter()
+        if self._parallel_static_tools and len(selected_tools) > 1:
+            with ThreadPoolExecutor(
+                max_workers=len(selected_tools),
+                thread_name_prefix="pr-sentinel-static",
+            ) as pool:
+                tool_results = list(pool.map(_exec_single, selected_tools))
+        else:
+            tool_results = [_exec_single(tool) for tool in selected_tools]
+        wall_duration_ms = round((time.perf_counter() - wall_start) * 1000, 2)
+
+        diagnostics: list[StaticDiagnostic] = []
+        reported_duration_ms = max(
+            wall_duration_ms,
+            max((res.duration_ms for _, res in tool_results), default=0.0),
+        )
+
+        for tool, exec_res in tool_results:
             if exec_res.degraded_reason is not None:
                 return StaticAnalysisResult(
                     repo_path=str(repo_root),
                     file_paths=validated_files,
                     tools_run=selected_tools,
                     sandbox_status="degraded",
-                    duration_ms=round(total_duration_ms, 2),
+                    duration_ms=round(reported_duration_ms, 2),
                     diagnostics=diagnostics,
                     total_issues=len(diagnostics),
                     degraded_reason=exec_res.degraded_reason,
@@ -450,7 +636,7 @@ class DockerSandboxService:
                     file_paths=validated_files,
                     tools_run=selected_tools,
                     sandbox_status="timeout",
-                    duration_ms=round(total_duration_ms, 2),
+                    duration_ms=round(reported_duration_ms, 2),
                     diagnostics=diagnostics,
                     total_issues=len(diagnostics),
                     degraded_reason=(
@@ -471,7 +657,7 @@ class DockerSandboxService:
             file_paths=validated_files,
             tools_run=selected_tools,
             sandbox_status=status,
-            duration_ms=round(total_duration_ms, 2),
+            duration_ms=round(reported_duration_ms, 2),
             diagnostics=diagnostics,
             total_issues=len(diagnostics),
             security=security,

@@ -9,6 +9,8 @@ from pydantic import BaseModel, Field
 SandboxExecutionStatus = Literal["passed", "failed", "error", "timeout", "degraded"]
 StaticToolName = Literal["ruff", "mypy"]
 StaticDiagnosticSeverity = Literal["error", "warning", "note"]
+WorkspaceIsolationMode = Literal["ro_mount", "ephemeral_copy"]
+ConfiguredWorkspaceMode = Literal["ro_mount", "ephemeral_copy", "auto"]
 
 
 class SandboxSecuritySpec(BaseModel):
@@ -18,6 +20,8 @@ class SandboxSecuritySpec(BaseModel):
     network_mode: str = "none"
     read_only_root: bool = True
     workspace_read_only: bool = True
+    workspace_isolation_mode: WorkspaceIsolationMode = "ro_mount"
+    workspace_fallback_reason: str | None = None
     memory_limit: str = "1g"
     cpu_limit: float = 1.0
     pids_limit: int = 128

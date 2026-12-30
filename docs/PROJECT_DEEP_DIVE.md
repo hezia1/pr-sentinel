@@ -227,7 +227,12 @@ START
 
 ### 7.2 鉴权、Webhook 与单进程部署（`api/routes.py` + `api/app.py`）
 - **可选 API Key 恒定时间鉴权**：`API_AUTH_KEY` 为空时本地开发零门槛；配置后用 `hmac.compare_digest` 校验 `X-API-Key`、`Authorization: Bearer` 及面向浏览器 `EventSource` 的 `?api_key=`（`/health` 放行供探针检查）。
-- **GitHub Webhook 接收端（`POST /api/v1/webhooks/github`）**：用 `hmac.new(secret, raw_body, sha256)` + `hmac.compare_digest` 校验 `X-Hub-Signature-256`，支持 `ping` 探活，只对 `pull_request` 的 `opened` / `synchronize` / `reopened`（且非 Draft）触发审查，自动复用 Redis 幂等缓存与分布式锁防 GitHub 重试风暴。
+- **GitHub Webhook 接收端与闭环自动回写（`api/routes.py` + `integrations/github_publisher.py`）**：
+  - 接收端（`POST /api/v1/webhooks/github`）用 `hmac.new(secret, raw_body, sha256)` + `hmac.compare_digest` 校验 `X-Hub-Signature-256`，支持 `ping` 探活，只对 `pull_request` 的 `opened` / `synchronize` / `reopened`（且非 Draft）触发审查，自动复用 Redis 幂等缓存与分布式锁防 GitHub 重试风暴。
+  - 自动回写（`GITHUB_WRITEBACK_ENABLED=true` 时开启）：基于锚点 `<!-- pr-sentinel:review-comment -->` 实现 **Sticky Comment 原位 `PATCH` 更新**（绝不因反复 push 刷屏）与 **Commit Status API 门禁**（兼容 PAT/Actions/GitHub App，按 `GITHUB_BLOCK_ON_RISK` 输出 `pending`/`success`/`failure`/`error`）；触发 HITL 暂停时评论自动附带 `?review_id=` 前端审批直链，人工审批恢复完成后原地刷新为最终报告；所有回写均带 429/5xx 指数退避重试且失败非侵入降级，永不拖垮主审查任务。
+- **沙箱并发真并行与分层工作区隔离（`mcp_client.py` + `docker_sandbox/service.py`）**：
+  - `MCPClientManager` 利用 JSON-RPC `request_id` 多路复用能力，采用每 server `in_flight_semaphore` + `lifecycle_lock` 替代大互斥锁，并与 `run_static_analysis` 内部 `ThreadPoolExecutor` 协同，使 `pytest` / `ruff` / `mypy` 真正并行（仍由 `DockerSDKRunner._semaphore` 控宿主机并发上限）。
+  - `SANDBOX_WORKSPACE_MODE` 支持 `ro_mount` / `ephemeral_copy` / `auto`（默认）：静态分析固定零拷贝只读挂载；`pytest` 遇 `Read-only file system` 自动切换宿主机过滤临时副本（跳过 `.git`/`.venv`/`node_modules`、带 `200MB` 体量熔断与 `finally` 强清理），既避免写工作区单测假失败，又保持根文件系统只读与并发零踩踏。
 - **单进程生产托管前端 SPA**：`create_app` 自动检测 `frontend/dist/index.html`，存在时直接挂载 `/assets` 并在 `/` 返回编译好的 React 应用，单条 `uv run pr-sentinel-api` 即可拉起完整全栈系统。
 
 ---

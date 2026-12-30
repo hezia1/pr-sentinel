@@ -14,6 +14,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from pr_sentinel.mcp_servers.docker_sandbox.models import (
+    ConfiguredWorkspaceMode,
     PytestRunResult,
     StaticAnalysisResult,
     StaticToolName,
@@ -98,6 +99,16 @@ def create_server(service: DockerSandboxService | None = None) -> FastMCP:
                 ),
             ),
         ] = 60,
+        workspace_mode: Annotated[
+            ConfiguredWorkspaceMode | None,
+            Field(
+                default=None,
+                description=(
+                    "Optional workspace isolation mode override: 'ro_mount', 'ephemeral_copy', "
+                    "or 'auto'."
+                ),
+            ),
+        ] = None,
     ) -> PytestRunResult:
         return await asyncio.to_thread(
             sandbox.run_targeted_pytest,
@@ -105,6 +116,7 @@ def create_server(service: DockerSandboxService | None = None) -> FastMCP:
             test_targets=test_targets,
             commit_sha=commit_sha,
             timeout_sec=timeout_sec,
+            workspace_mode=workspace_mode,
         )
 
     @mcp.tool(

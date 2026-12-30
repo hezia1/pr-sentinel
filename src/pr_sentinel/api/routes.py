@@ -431,12 +431,27 @@ async def github_webhook(
             reason="Skipped draft pull request.",
         )
 
+    raw_repo = payload_obj.get("repository")
+    repo_info: dict[str, object] = raw_repo if isinstance(raw_repo, dict) else {}
+    raw_base = pr_obj.get("base")
+    raw_head = pr_obj.get("head")
+    base_info: dict[str, object] = raw_base if isinstance(raw_base, dict) else {}
+    head_info: dict[str, object] = raw_head if isinstance(raw_head, dict) else {}
+
+    raw_pr_number = pr_obj.get("number")
+    pr_number: int | None = (
+        int(raw_pr_number)
+        if isinstance(raw_pr_number, int) and not isinstance(raw_pr_number, bool)
+        and raw_pr_number >= 1
+        else None
+    )
+    repo_full_name_str = str(repo_info.get("full_name") or "").strip() or None
+    head_sha_str = str(head_info.get("sha") or "").strip() or None
+    raw_publish = payload_obj.get("publish_to_github")
+    publish_override: bool | None = raw_publish if isinstance(raw_publish, bool) else None
+
     local_repo_override = payload_obj.get("local_repo_path")
     if isinstance(local_repo_override, str) and local_repo_override.strip():
-        raw_base = pr_obj.get("base")
-        raw_head = pr_obj.get("head")
-        base_info: dict[str, object] = raw_base if isinstance(raw_base, dict) else {}
-        head_info: dict[str, object] = raw_head if isinstance(raw_head, dict) else {}
         review_req = CreateReviewRequest(
             source="local_git",
             repo_path=local_repo_override.strip(),
@@ -445,6 +460,10 @@ async def github_webhook(
             use_llm=bool(payload_obj.get("use_llm", True)),
             enable_sandbox=bool(payload_obj.get("enable_sandbox", True)),
             enable_hitl=bool(payload_obj.get("enable_hitl", True)),
+            publish_to_github=publish_override,
+            github_repo_full_name=repo_full_name_str,
+            github_pr_number=pr_number,
+            github_head_sha=head_sha_str,
         )
     else:
         pr_url = str(pr_obj.get("html_url") or "").strip()
@@ -460,6 +479,10 @@ async def github_webhook(
             use_llm=bool(payload_obj.get("use_llm", True)),
             enable_sandbox=bool(payload_obj.get("enable_sandbox", True)),
             enable_hitl=bool(payload_obj.get("enable_hitl", True)),
+            publish_to_github=publish_override,
+            github_repo_full_name=repo_full_name_str,
+            github_pr_number=pr_number,
+            github_head_sha=head_sha_str,
         )
 
     try:
